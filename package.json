@@ -6,7 +6,9 @@
     "dev": "node tests/servidor.mjs",
     "dev:real": "node tests/servidor.mjs --real",
     "test": "node tests/db.test.mjs && node tests/api.test.mjs",
-    "format": "prettier --write *.js *.css tests"
+    "format": "prettier --write *.js *.css tests scripts",
+    "db": "node scripts/db.mjs",
+    "publicar": "npm test && npm run db && git push"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.4",

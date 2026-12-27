@@ -152,7 +152,7 @@ function mov(g, sin) {
     },
     i,
     e('span', 'm', e('b', '', g.comercio), l),
-    e('b', 'n', eu(g.importe)),
+    e('b', 'n', privado(g.importe, 'movimientos')),
   );
 }
 function hist(l, sin, max) {
@@ -203,7 +203,7 @@ function portada() {
   if (manda) {
     titulo = cifra < 0 ? 'Te falta para tu mínimo' : 'Puedes gastar hasta cobrar';
     texto =
-      (oculto
+      (oculta('banco')
         ? 'Según tu saldo y lo que hay que dejar en la cuenta.'
         : 'Tienes ' +
           eu(D.saldo.ahora) +
@@ -213,45 +213,74 @@ function portada() {
             : ' y hay que dejar ' + eu(minimo) + '.')) + alDia;
   } else if (cifra < 0) titulo = 'Te has pasado';
 
+  const tapada = oculta('portada');
+  if (tapada) {
+    titulo = 'Puedes gastar';
+    texto = 'Importe oculto';
+  }
   const caja = e(
     'div',
-    'hero ' + (cifra < 0 ? 'x' : ''),
-    e('span', 's', titulo),
-    e('b', 'n q', eu(Math.abs(cifra))),
+    'hero ' + (cifra < 0 && !tapada ? 'x' : ''),
+    e('div', 'cab', e('span', 's', titulo), ojo('portada')),
+    e('b', 'n q', privado(Math.abs(cifra), 'portada')),
     e('p', 's', texto),
   );
-  caja.querySelector('b').style.fontSize = '52px';
+  caja.querySelector('.q').style.fontSize = '52px';
   return caja;
 }
-// Oculta los importes de tus cuentas para poder enseñar la app. Se recuerda en este móvil;
-// si nunca se ha elegido, empieza oculto.
-let oculto = true;
+// Cada bloque con importes tiene su propio ojo. true = empieza oculto; después se recuerda en este móvil.
+const ZONAS = {
+  portada: [false, 'lo que puedo gastar'],
+  banco: [true, 'el saldo del banco'],
+  proximos: [false, 'los próximos cobros'],
+  tarjetas: [false, 'los presupuestos'],
+  movimientos: [false, 'los movimientos'],
+  cobros: [false, 'los cobros fijos'],
+  nomina: [true, 'el traspaso a ahorro'],
+  anio: [true, 'la previsión del año'],
+  datos: [true, 'mis datos'],
+};
+let elegido = {};
 try {
-  oculto = localStorage.getItem('importes') !== 'visibles';
+  elegido = JSON.parse(localStorage.getItem('ocultos')) || {};
+  // Quien ya usaba el ojo único conserva lo que había elegido.
+  if (!localStorage.getItem('ocultos') && localStorage.getItem('importes') === 'visibles')
+    elegido = { banco: false, nomina: false, anio: false, datos: false };
 } catch {
-  // Sin almacenamiento, siempre empieza oculto.
+  // Sin almacenamiento, vale el estado inicial de cada bloque.
 }
-const privado = (n) => (oculto ? '•••• €' : eu(n));
-function ojo() {
+const oculta = (zona) => elegido[zona] ?? ZONAS[zona][0];
+const privado = (n, zona) => (oculta(zona) ? '•••• €' : eu(n));
+function ojo(zona) {
+  const cerrado = oculta(zona);
   const b = bot(
     'ic ojo',
     () => {
-      oculto = !oculto;
+      elegido = { ...elegido, [zona]: !cerrado };
       try {
-        localStorage.setItem('importes', oculto ? 'ocultos' : 'visibles');
+        localStorage.setItem('ocultos', JSON.stringify(elegido));
       } catch {
         // No pasa nada: solo no se recordará.
       }
       pinta();
-      $('vi').querySelector('.ojo').focus({ preventScroll: true });
+      $('vi')
+        .querySelector('[data-zona="' + zona + '"]')
+        .focus({ preventScroll: true });
     },
-    ic(oculto ? 'ojoNo' : 'ojo'),
+    ic(cerrado ? 'ojoNo' : 'ojo'),
   );
-  b.setAttribute(
-    'aria-label',
-    oculto ? 'Mostrar los importes de mis cuentas' : 'Ocultar los importes de mis cuentas',
-  );
+  b.dataset.zona = zona;
+  b.setAttribute('aria-label', (cerrado ? 'Mostrar ' : 'Ocultar ') + ZONAS[zona][1]);
   return b;
+}
+const seccion = (titulo, zona) => e('div', 'cab', e('h2', '', titulo), ojo(zona));
+// Campo de importe que no enseña la cifra si su bloque está oculto. Vacío = se queda como estaba.
+function campoImporte(texto, n, zona) {
+  const tapado = oculta(zona);
+  const l = camp(texto, tapado ? '' : num(n), 'decimal');
+  if (tapado) l.i.placeholder = 'Oculto';
+  l.valor = () => (tapado && !l.i.value.trim() ? num(n) || '0' : l.i.value);
+  return l;
 }
 const nombreMes = (mes) =>
   new Date(mes.slice(0, 4), mes.slice(5) - 1, 1).toLocaleDateString('es-ES', { month: 'long' });
@@ -267,10 +296,10 @@ function tocaCobrar() {
   return D.saldo && (d >= 25 || d <= 10) && !D.nominas[mesNomina()];
 }
 function fCobrar(mes) {
-  const n = camp('Nómina', oculto ? '' : num(D.ajustes['Nómina neta']), 'decimal');
+  const n = camp('Nómina', oculta('datos') ? '' : num(D.ajustes['Nómina neta']), 'decimal');
   const t = camp(
     'Paso a la cuenta de ahorro',
-    oculto ? '' : num(D.traspasos[Number(mes.slice(5))]),
+    oculta('nomina') ? '' : num(D.traspasos[Number(mes.slice(5))]),
     'decimal',
   );
   n.i.placeholder = t.i.placeholder = 'Lo previsto';
@@ -288,7 +317,7 @@ function avisos() {
   if (tocaCobrar())
     caja.append(bot('bt p', () => fCobrar(mesNomina()), 'He cobrado la nómina de ' + nombreMes(mesNomina())));
   if (!D.proximos.length && !D.sinMarcar) return caja.children.length ? caja : null;
-  const lista = e('div', 'prox', e('b', '', 'Próximos cobros'));
+  const lista = e('div', 'prox', e('div', 'cab', e('b', '', 'Próximos cobros'), ojo('proximos')));
   D.proximos.forEach((p) => {
     const cuando = p.semana
       ? 'La primera semana de ' + nombreMes(p.mes)
@@ -299,7 +328,12 @@ function avisos() {
           nombreMes(p.mes) +
           (p.faltan === 0 ? ', hoy' : p.faltan === 1 ? ', mañana' : ', en ' + p.faltan + ' días');
     lista.append(
-      e('div', 'row', e('span', '', p.concepto, e('span', 's', cuando)), e('b', 'n', eu(p.importe))),
+      e(
+        'div',
+        'row',
+        e('span', '', p.concepto, e('span', 's', cuando)),
+        e('b', 'n', privado(p.importe, 'proximos')),
+      ),
     );
   });
   if (D.sinMarcar)
@@ -342,7 +376,7 @@ function marca(c) {
               ' escribiste lo que tenías en el banco.',
           ),
         ],
-        'Restar ' + eu(c.importe),
+        oculta('cobros') ? 'Restarlo' : 'Restar ' + eu(c.importe),
         () => $('di').manda('marcar', [c.id, D.mes, true, false, D.mes]),
         ya,
       );
@@ -360,39 +394,86 @@ const CUANDO = {
   habil: 'El primer día hábil',
   semana: 'La primera semana',
 };
-function fCobro(c) {
-  const i = camp(c.anual ? 'Importe al año' : 'Importe al mes', num(c.importe), 'decimal');
+function lista(texto, opciones, valor) {
   const s = e('select');
-  Object.keys(CUANDO).forEach((k) => {
-    const o = e('option', '', CUANDO[k]);
+  Object.entries(opciones).forEach(([k, t]) => {
+    const o = e('option', '', t);
     o.value = k;
     s.append(o);
   });
-  s.value = c.cuando || (c.dia ? 'dia' : '');
-  const d = camp('Día del mes', c.dia || '', 'numeric');
+  s.value = valor;
+  const l = e('label', '', texto, s);
+  l.i = s;
+  return l;
+}
+// Formulario de un cobro fijo. Sin `c`, crea uno nuevo.
+function fCobro(c) {
+  const nuevo = !c;
+  c = c || { id: null, concepto: '', importe: 0, mes: null, dia: null, cuando: null, activo: true };
+  const meses = {};
+  for (let m = 1; m <= 12; m++) meses[m] = nombreMes('2027-' + String(m).padStart(2, '0'));
+  const nombre = camp('Nombre', c.concepto);
+  nombre.i.maxLength = 60;
+  nombre.i.required = true;
+  const importe = nuevo ? camp('Importe', '', 'decimal') : campoImporte('Importe', c.importe, 'cobros');
+  if (nuevo) {
+    importe.i.placeholder = '0,00';
+    importe.i.required = true;
+  }
+  const cada = lista('Cada cuánto', { mes: 'Cada mes', anio: 'Cada año' }, c.mes ? 'anio' : 'mes');
+  const mes = lista('En qué mes', meses, String(c.mes || Number(D.mes.slice(5))));
+  const cuando = lista('Cuándo se paga', CUANDO, c.cuando || (c.dia ? 'dia' : ''));
+  const dia = camp('Día del mes', c.dia || '', 'numeric');
   const nota = e('p', 's');
   const ajusta = () => {
-    d.hidden = s.value !== 'dia';
+    mes.hidden = cada.i.value !== 'anio';
+    dia.hidden = cuando.i.value !== 'dia';
     nota.textContent = {
       '': 'Tendrás que marcarlo como pagado.',
       dia: 'Te avisa antes y se resta solo ese día.',
       habil: 'Te avisa antes y se resta solo ese día.',
       semana: 'Te avisa antes y lo marcas tú cuando lo pagues.',
-    }[s.value];
+    }[cuando.i.value];
   };
-  s.onchange = ajusta;
+  cada.i.onchange = cuando.i.onchange = ajusta;
   ajusta();
   const k = e('input');
   k.type = 'checkbox';
   k.checked = c.activo;
   const activo = e('label', 'ch', k, 'Lo pago ahora (si no, queda en pausa)');
-  abre(c.concepto, [i, e('label', '', 'Cuándo se paga', s), d, nota, activo], 'Guardar', () =>
-    $('di').manda('cambiarCobro', [
-      c.id,
-      { importe: i.i.value, cuando: s.value, dia: d.i.value, activo: k.checked },
-      D.mes,
-    ]),
+  const borrar =
+    !nuevo &&
+    bot(
+      'bt d',
+      () => {
+        if (borrar.s) $('di').manda('borrarCobro', [c.id, D.mes]);
+        else {
+          borrar.s = 1;
+          borrar.textContent = '¿Borrar?';
+        }
+      },
+      'Borrar',
+    );
+  abre(
+    nuevo ? 'Nuevo cobro fijo' : c.concepto,
+    [nombre, e('div', 'dos', importe, cada), mes, cuando, dia, nota, activo],
+    'Guardar',
+    () =>
+      $('di').manda('guardarCobro', [
+        {
+          id: c.id,
+          concepto: nombre.i.value,
+          importe: nuevo ? importe.i.value : importe.valor(),
+          mes: cada.i.value === 'anio' ? Number(mes.i.value) : null,
+          cuando: cuando.i.value,
+          dia: dia.i.value,
+          activo: k.checked,
+        },
+        D.mes,
+      ]),
+    borrar || undefined,
   );
+  if (nuevo) nombre.i.focus();
 }
 function botonNomina() {
   const n = D.nominas[D.mes];
@@ -409,15 +490,15 @@ function filaCobro(c) {
     'mv',
     () => fCobro(c),
     e('span', 'm', e('b', '', c.concepto), e('span', 's', texto)),
-    e('b', 'n', eu(c.importe)),
+    e('b', 'n', privado(c.importe, 'cobros')),
   );
   if (c.activo) return e('div', 'cobro', sePuedeMarcar() ? marca(c) : null, editar);
   const activar = bot(
     'bt activar',
     () =>
-      pide('cambiarCobro', [
-        c.id,
+      pide('guardarCobro', [
         {
+          ...c,
           importe: String(c.importe).replace('.', ','),
           cuando: c.cuando || (c.dia ? 'dia' : ''),
           dia: String(c.dia || ''),
@@ -432,7 +513,7 @@ function filaCobro(c) {
 }
 function banco() {
   const [, mes, dia] = D.saldo.desde.split('-');
-  const texto = oculto
+  const texto = oculta('banco')
     ? 'Saldo oculto'
     : 'Saldo del ' + dia + '/' + mes + ' con lo apuntado después. Toca para corregirlo.';
   const editar = bot(
@@ -446,9 +527,9 @@ function banco() {
         '¿Cuánto tienes ahora en la cuenta de la nómina?',
       ),
     e('span', 'm', e('b', '', 'En el banco'), e('span', 's', texto)),
-    e('b', 'n', privado(D.saldo.ahora)),
+    e('b', 'n', privado(D.saldo.ahora, 'banco')),
   );
-  return e('div', 'banco', editar, ojo());
+  return e('div', 'banco', editar, ojo('banco'));
 }
 function pinta() {
   if (!D) return;
@@ -465,7 +546,7 @@ function pinta() {
     var r = e('div', 'rej');
     D.grupos.forEach(function (g) {
       var t = bot(
-        'tj ' + est(g),
+        'tj ' + (oculta('tarjetas') ? '' : est(g)),
         function () {
           ir(g.nombre);
         },
@@ -473,19 +554,24 @@ function pinta() {
         e(
           'span',
           '',
-          e('span', 'q n', eu(Math.abs(g.queda))),
-          e('span', 'st', (g.queda < 0 ? 'de más sobre ' : 'te quedan de ') + eu(g.limite)),
+          e('span', 'q n', privado(Math.abs(g.queda), 'tarjetas')),
+          e(
+            'span',
+            'st',
+            oculta('tarjetas')
+              ? 'Importe oculto'
+              : (g.queda < 0 ? 'de más sobre ' : 'te quedan de ') + eu(g.limite),
+          ),
         ),
-        barra(g.nombre, raz(g)),
+        barra(g.nombre, oculta('tarjetas') ? 0 : raz(g)),
       );
       t.style.setProperty('--k', col(g.nombre));
       r.append(t);
     });
-    v.append(r);
-    v.append(e('h2', '', 'Últimos movimientos'), hist(D.gastos, false, 5));
+    v.append(seccion('Presupuestos', 'tarjetas'), r);
+    v.append(seccion('Últimos movimientos', 'movimientos'), hist(D.gastos, false, 5));
   } else if (V === 'mov') {
-    v.append(cabMes());
-    v.append(hist(D.gastos));
+    v.append(cabMes(), seccion('Movimientos', 'movimientos'), hist(D.gastos));
   } else if (V === 'fijos') {
     v.append(cabMes());
     var b = e('div', 'li'),
@@ -495,14 +581,16 @@ function pinta() {
       b.append(filaCobro(c));
     });
     v.append(
-      e('p', 'dia', 'Se cobra solo este mes: ' + eu(t)),
+      seccion('Cobros fijos', 'cobros'),
+      e('p', 'dia', 'Este mes: ' + privado(t, 'cobros')),
       b,
-      e('div', 'cab', e('h2', '', 'Cuando cobres la nómina'), ojo()),
+      bot('bt', () => fCobro(), 'Añadir cobro fijo'),
+      seccion('Cuando cobres la nómina', 'nomina'),
       e(
         'div',
         'big',
         e('span', 's', 'Pasa a la cuenta de ahorro'),
-        e('span', 'q n', privado(D.traspaso)),
+        e('span', 'q n', privado(D.traspaso, 'nomina')),
         e(
           'p',
           's',
@@ -527,7 +615,7 @@ function pinta() {
     var P = D.prev,
       bm = new Date(2000, P.mesBajo - 1, 1).toLocaleDateString('es-ES', { month: 'long' });
     v.append(
-      e('h2', '', 'Cómo va el año ' + P.anio),
+      seccion('Cómo va el año ' + P.anio, 'anio'),
       e(
         'div',
         'li',
@@ -535,7 +623,7 @@ function pinta() {
           'div',
           'mv',
           e('span', 'm', e('b', '', 'Ahorro en diciembre'), e('span', 's', 'Si sigues el plan')),
-          e('b', 'n', privado(P.ahorro)),
+          e('b', 'n', privado(P.ahorro, 'anio')),
         ),
         e(
           'div',
@@ -548,10 +636,10 @@ function pinta() {
               'span',
               'st',
               (P.bajo < P.minimo ? 'Por debajo de tu mínimo de ' : 'Por encima de tu mínimo de ') +
-                privado(P.minimo),
+                privado(P.minimo, 'anio'),
             ),
           ),
-          e('b', 'n', privado(P.bajo)),
+          e('b', 'n', privado(P.bajo, 'anio')),
         ),
       ),
     );
@@ -563,7 +651,7 @@ function pinta() {
         z.append(edi(k, '', D.ajustes[k], 'ajuste', k));
       });
     v.append(
-      e('h2', '', 'Tus datos'),
+      seccion('Tus datos', 'datos'),
       z,
       e(
         'div',
@@ -602,18 +690,24 @@ function pinta() {
     var hu = e('span', 'ic');
     hu.style.visibility = 'hidden';
     v.append(e('div', 'cab', a, e('h1', '', V), hu));
+    const tapada = oculta('tarjetas');
     var k = e(
       'div',
-      'big ' + est(g),
-      e('span', 'no', ic(V), g.queda < 0 ? 'Te has pasado' : 'Te quedan'),
-      e('span', 'q n', eu(Math.abs(g.queda))),
-      e('span', 'st', 'de ' + eu(g.limite) + ' al mes'),
-      barra(V, raz(g)),
+      'big ' + (tapada ? '' : est(g)),
+      e(
+        'div',
+        'cab',
+        e('span', 'no', ic(V), g.queda < 0 && !tapada ? 'Te has pasado' : 'Te quedan'),
+        ojo('tarjetas'),
+      ),
+      e('span', 'q n', privado(Math.abs(g.queda), 'tarjetas')),
+      e('span', 'st', 'de ' + privado(g.limite, 'tarjetas') + ' al mes'),
+      barra(V, tapada ? 0 : raz(g)),
       e(
         'div',
         'par s',
-        e('span', 'n', 'Gastado ' + eu(g.gastado)),
-        e('span', 'n', g.limite ? Math.round(raz(g) * 100) + ' %' : ''),
+        e('span', 'n', 'Gastado ' + privado(g.gastado, 'tarjetas')),
+        e('span', 'n', g.limite && !tapada ? Math.round(raz(g) * 100) + ' %' : ''),
       ),
       e(
         'div',
@@ -637,7 +731,7 @@ function pinta() {
     k.style.setProperty('--k', col(V));
     v.append(
       k,
-      e('h2', '', 'Historial'),
+      seccion('Historial', 'movimientos'),
       hist(
         D.gastos.filter(function (x) {
           return x.categoria === V;
@@ -771,12 +865,12 @@ function fAlta(c) {
   i.i.focus();
 }
 function fPon(t, n, que, cual, et) {
-  // Con los importes ocultos, el campo sale vacío para no enseñar la cifra al editar.
-  const tapar = oculto && (que === 'ajuste' || que === 'traspaso');
-  var i = camp(et || 'Importe', tapar ? '' : num(n), 'decimal');
-  abre(t, [i], 'Guardar', function () {
-    $('di').manda('poner', [que, String(cual), i.i.value, D.mes]);
-  });
+  const zona =
+    cual === 'Saldo en el banco' ? 'banco' : { ajuste: 'datos', traspaso: 'nomina', limite: 'tarjetas' }[que];
+  const i = campoImporte(et || 'Importe', n, zona);
+  // El saldo se guarda con la hora: dejarlo vacío no puede contar como corregirlo.
+  if (zona === 'banco') i.i.required = true;
+  abre(t, [i], 'Guardar', () => $('di').manda('poner', [que, String(cual), i.valor(), D.mes]));
   i.i.focus();
   i.i.select();
 }
@@ -790,7 +884,7 @@ function edi(t, s, n, que, cual) {
       fPon(t, n, que, cual);
     },
     e('span', 'm', e('b', '', t), s ? e('span', 's', s) : null),
-    e('b', 'n', que === 'ajuste' ? privado(n) : eu(n)),
+    e('b', 'n', privado(n, 'datos')),
   );
 }
 function copia(t, v, oculto) {
@@ -975,7 +1069,7 @@ function entrar(modo = 'entrar', correo = '', error = '') {
   $('vi').append(caja);
 }
 function fMov(g) {
-  var i = camp('Importe', num(g.importe), 'decimal'),
+  var i = campoImporte('Importe', g.importe, 'movimientos'),
     s = selc(g.categoria),
     k = e('input'),
     l = e('label', 'ch', k, 'Usar siempre esta categoría para ' + g.comercio);
@@ -997,7 +1091,7 @@ function fMov(g) {
     'Guardar',
     function () {
       $('di').manda('cambiar', [
-        { id: g.id, importe: i.i.value, categoria: s.i.value, recordar: k.checked },
+        { id: g.id, importe: i.valor(), categoria: s.i.value, recordar: k.checked },
         D.mes,
       ]);
     },

@@ -33,6 +33,10 @@ do $$ begin
     alter table public.cobros add column cuando text check (cuando in ('habil','semana')), add column activo boolean not null default true;
   end if;
 end $$;
+-- Los que ya existían cuentan desde siempre; los nuevos, desde que se crean. Al borrar se conservan sus pagos.
+alter table public.cobros add column if not exists creado timestamptz not null default '-infinity';
+alter table public.cobros alter column creado set default now();
+alter table public.cobros add column if not exists borrado boolean not null default false;
 create table if not exists public.reglas (
   id bigint generated always as identity primary key,
   user_id uuid not null default auth.uid() references auth.users on delete cascade,
@@ -110,6 +114,7 @@ begin
   -- Cifras de ejemplo. Las tuyas están en supabase/privado.sql, que no se sube a GitHub.
   insert into public.limites values (u,'Comida',120),(u,'Gasolina',60),(u,'Luz',40),(u,'Personal',260);
   insert into public.cobros (user_id, concepto, importe, mes, dia) values (u,'Alquiler',500,null,1),(u,'Suscripción',10,null,4),(u,'Seguro',600,3,null),(u,'Garaje',80,null,null);
+  update public.cobros set creado = '-infinity' where user_id = u;
   insert into public.traspasos select u, m, 200 from generate_series(1,12) m;
   insert into public.ajustes (user_id, clave, valor) values (u,'Nómina neta',1500),(u,'Saldo inicial cuenta nómina',500),
     (u,'Saldo inicial cuenta ahorro',0),(u,'Mínimo en cuenta nómina',300);
@@ -143,13 +148,13 @@ create or replace function public.datos(p_mes text) returns jsonb language sql v
   -- Los cobros con fecha conocida se dan por pagados cuando llega su fecha.
   insert into public.pagos (cobro_id, mes, importe, fecha)
     select x.id, to_char(x.m, 'YYYY-MM'), x.importe, x.vence from (
-      select c.id, c.importe, m, (case when c.cuando = 'habil' then public.primer_habil(m::date)::timestamp
+      select c.id, c.importe, c.creado, m, (case when c.cuando = 'habil' then public.primer_habil(m::date)::timestamp
         else m + (least(c.dia, extract(day from m + interval '1 month - 1 day'))::int - 1) * interval '1 day' end
         + interval '12 hours') at time zone 'Atlantic/Canary' as vence
       from public.ajustes a, public.cobros c,
         generate_series(date_trunc('month', a.cambiado at time zone 'Atlantic/Canary'), now() at time zone 'Atlantic/Canary', interval '1 month') m
       where a.clave = 'Saldo en el banco' and c.activo and (c.dia is not null or c.cuando = 'habil') and (c.mes is null or c.mes = extract(month from m))) x
-    where x.vence <= now()
+    where x.vence <= now() and x.vence > x.creado
     on conflict do nothing;
   select jsonb_build_object(
     'gastos', coalesce((select jsonb_agg(to_jsonb(g) - 'user_id' order by g.fecha desc) from public.gastos g
@@ -157,7 +162,7 @@ create or replace function public.datos(p_mes text) returns jsonb language sql v
     'mensual', coalesce((select jsonb_agg(x) from (select to_char(fecha at time zone 'Atlantic/Canary', 'YYYY-MM') mes, categoria,
       sum(importe) importe from public.gastos group by 1, 2) x), '[]'),
     'limites', (select jsonb_object_agg(categoria, importe) from public.limites),
-    'cobros', coalesce((select jsonb_agg(to_jsonb(c) - 'user_id' order by c.id) from public.cobros c), '[]'),
+    'cobros', coalesce((select jsonb_agg(to_jsonb(c) - 'user_id' order by c.id) from public.cobros c where not c.borrado), '[]'),
     'traspasos', (select jsonb_object_agg(mes, importe) from public.traspasos),
     'ajustes', (select jsonb_object_agg(clave, valor) from public.ajustes),
     'saldo', (select jsonb_build_object('desde', a.cambiado, 'ahora', a.valor
@@ -204,19 +209,40 @@ begin
 end $$;
 
 drop function if exists public.cambiar_cobro(bigint, text, text);
-create or replace function public.cambiar_cobro(p_id bigint, p_importe text, p_cuando text, p_dia text, p_activo boolean) returns void
-language plpgsql set search_path = '' as $$
-declare d int;
+drop function if exists public.cambiar_cobro(bigint, text, text, text, boolean);
+-- Crea un cobro fijo (p_id vacío) o cambia uno que ya existe. p_mes vacío = todos los meses.
+create or replace function public.guardar_cobro(p_id bigint, p_concepto text, p_importe text, p_mes int, p_cuando text, p_dia text, p_activo boolean)
+returns void language plpgsql set search_path = '' as $$
+declare d int; nombre text := left(trim(coalesce(p_concepto,'')), 60); c text := case when p_cuando in ('habil','semana') then p_cuando end;
+  hoy timestamp := now() at time zone 'Atlantic/Canary'; vence date; nuevo bigint;
 begin
+  if nombre = '' then raise exception 'Ponle un nombre'; end if;
   if coalesce(p_importe,'') !~ '[0-9]' then raise exception 'Pon un importe válido'; end if;
+  if p_mes not between 1 and 12 then raise exception 'Elige un mes'; end if;
   if p_cuando = 'dia' then
     d := nullif(regexp_replace(left(coalesce(p_dia,''), 4), '[^0-9]', '', 'g'), '')::int;
     if d is null or d not between 1 and 31 then raise exception 'El día tiene que estar entre 1 y 31'; end if;
   end if;
-  update public.cobros set importe = public.a_importe(p_importe), dia = d, activo = p_activo,
-    cuando = case when p_cuando in ('habil','semana') then p_cuando end where id = p_id;
-  if not found then raise exception 'Ese cobro ya no existe'; end if;
+  if p_id is not null then
+    update public.cobros set concepto = nombre, importe = public.a_importe(p_importe), mes = p_mes, dia = d, cuando = c, activo = p_activo
+      where id = p_id and not borrado;
+    if not found then raise exception 'Ese cobro ya no existe'; end if;
+    return;
+  end if;
+  insert into public.cobros (concepto, importe, mes, dia, cuando, activo)
+    values (nombre, public.a_importe(p_importe), p_mes, d, c, p_activo) returning id into nuevo;
+  -- Si la fecha de este mes ya había pasado, se da por pagado sin restarlo del saldo.
+  vence := case when c = 'habil' then public.primer_habil(hoy::date)
+    when d is not null then least(date_trunc('month', hoy)::date + d - 1, (date_trunc('month', hoy) + interval '1 month - 1 day')::date) end;
+  if (vence + interval '12 hours') <= hoy and (p_mes is null or p_mes = extract(month from hoy)) then
+    insert into public.pagos (cobro_id, mes, importe, fecha)
+      select nuevo, to_char(hoy, 'YYYY-MM'), public.a_importe(p_importe), a.cambiado - interval '1 second'
+      from public.ajustes a where a.clave = 'Saldo en el banco';
+  end if;
 end $$;
+
+create or replace function public.borrar_cobro(p_id bigint) returns void language sql set search_path = '' as $$
+  update public.cobros set borrado = true, activo = false where id = p_id $$;
 
 -- Marca o desmarca un cobro fijo. p_incluido: el saldo escrito ya lo tenía descontado.
 create or replace function public.marcar(p_cobro bigint, p_mes text, p_pagado boolean, p_incluido boolean) returns void
@@ -292,7 +318,7 @@ end $$;
 revoke execute on all functions in schema public from public, anon;
 grant execute on function public.normal(text), public.a_importe(text), public.euros(numeric), public.iniciar(), public.datos(text),
   public.anadir(text,text,text,timestamptz), public.cambiar(uuid,text,text,boolean), public.borrar(uuid),
-  public.poner(text,text,text), public.nuevo_codigo(), public.cambiar_cobro(bigint,text,text,text,boolean), public.primer_habil(date), public.marcar(bigint,text,boolean,boolean),
+  public.poner(text,text,text), public.nuevo_codigo(), public.guardar_cobro(bigint,text,text,int,text,text,boolean), public.borrar_cobro(bigint), public.primer_habil(date), public.marcar(bigint,text,boolean,boolean),
   public.cobrar(text,text,text), public.descobrar(text) to authenticated;
 grant execute on function public.apuntar_pago(text,text,text), public.exportar(text) to anon, authenticated;
 notify pgrst, 'reload schema';

@@ -131,6 +131,7 @@ var API = (function () {
             dia: c.dia,
             cuando: c.cuando,
             activo: activo(c),
+            mes: c.mes,
             anual: c.mes != null,
             pagado: pagados.has(c.id + '|' + mes),
           };
@@ -268,17 +269,20 @@ var API = (function () {
     poner: function (q, c, i, mes) {
       return luego(rpc('poner', { p_que: q, p_cual: c, p_importe: i }), mes);
     },
-    cambiarCobro: (id, c, mes) =>
+    guardarCobro: (c, mes) =>
       luego(
-        rpc('cambiar_cobro', {
-          p_id: id,
+        rpc('guardar_cobro', {
+          p_id: c.id,
+          p_concepto: c.concepto,
           p_importe: c.importe,
+          p_mes: c.mes,
           p_cuando: c.cuando,
           p_dia: c.dia,
           p_activo: c.activo,
         }),
         mes,
       ),
+    borrarCobro: (id, mes) => luego(rpc('borrar_cobro', { p_id: id }), mes),
     marcar: (id, mesCobro, pagado, incluido, mes) =>
       luego(rpc('marcar', { p_cobro: id, p_mes: mesCobro, p_pagado: pagado, p_incluido: incluido }), mes),
     cobrar: (mesNomina, nomina, traspaso, mes) =>

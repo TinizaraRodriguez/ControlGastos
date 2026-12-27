@@ -112,8 +112,8 @@ if (process.argv[1].endsWith('db.test.mjs')) {
     await db.query("update ajustes set cambiado = '2026-01-20T10:00Z' where clave = 'Saldo en el banco'");
     await db.query('delete from pagos; ').catch(() => {});
     await db.query('delete from gastos');
-    await yo("select cambiar_cobro($1,'10','dia','31',true)", [ids[1]]);
-    await yo("select cambiar_cobro($1,'1','dia','15',true)", [ids[2]]);
+    await yo("select guardar_cobro($1,'X','10',null,'dia','31',true)", [ids[1]]);
+    await yo("select guardar_cobro($1,'X','1',null,'dia','15',true)", [ids[2]]);
     await d();
     const p = (await db.query("select cobro_id c, mes, fecha from pagos where mes < '2026-04' order by 1,2"))
       .rows;
@@ -131,10 +131,10 @@ if (process.argv[1].endsWith('db.test.mjs')) {
     await yo("select marcar($1,'2026-02',false,false)", [ids[1]]);
     a.equal(await saldo(), antes + 10);
     a.equal(await saldo(), antes + 10);
-    await no(yo("select cambiar_cobro($1,'10','dia','40',true)", [ids[1]]));
+    await no(yo("select guardar_cobro($1,'X','10',null,'dia','40',true)", [ids[1]]));
     // alquiler el primer día hábil, y en pausa no se marca ninguno
     await db.query('delete from pagos where cobro_id = ' + ids[0]);
-    await yo("select cambiar_cobro($1,'500','habil','',true)", [ids[0]]);
+    await yo("select guardar_cobro($1,'X','500',null,'habil','',true)", [ids[0]]);
     await d();
     a.deepEqual(
       (
@@ -143,7 +143,7 @@ if (process.argv[1].endsWith('db.test.mjs')) {
       ['2026-01-02', '2026-02-02', '2026-03-02', '2026-04-01', '2026-05-04'],
     );
     await db.query('delete from pagos where cobro_id = ' + ids[0]);
-    await yo("select cambiar_cobro($1,'500','habil','',false)", [ids[0]]);
+    await yo("select guardar_cobro($1,'X','500',null,'habil','',false)", [ids[0]]);
     await d();
     a.equal(await total(ids[0]), 0);
     a.ok(
@@ -151,6 +151,39 @@ if (process.argv[1].endsWith('db.test.mjs')) {
         (c) => c.id === ids[0],
       ),
     );
+    // crear y borrar: el saldo no cambia al crear ni sube al borrar uno ya pagado
+    await db.query('update cobros set activo = false');
+    await yo("select poner('ajuste','Saldo en el banco','1000')");
+    await db.query(
+      "update ajustes set cambiado = now() - interval '70 days' where clave = 'Saldo en el banco'",
+    );
+    await db.query('delete from pagos');
+    const crea = (...p) => yo('select guardar_cobro(null,$1,$2,$3,$4,$5,true)', p);
+    await crea('Netflix', '15', null, 'dia', '1');
+    a.equal(await saldo(), 1000);
+    let n = (await d()).cobros.find((c) => c.concepto === 'Netflix');
+    a.ok((await d()).pagos.some((p) => p.cobro === n.id && p.mes === mes));
+    await db.query(`update cobros set creado = now() - interval '40 days' where id = ${n.id}`);
+    await db.query('delete from pagos');
+    const con = await saldo();
+    a.ok(con < 1000);
+    await yo('select borrar_cobro($1)', [n.id]);
+    a.equal(await saldo(), con);
+    a.ok(!(await d()).cobros.some((c) => c.id === n.id));
+    await crea('Seguro hogar', '200,50', 6, '', '');
+    n = (await d()).cobros.find((c) => c.concepto === 'Seguro hogar');
+    a.deepEqual([n.importe, n.mes, n.dia], [200.5, 6, null]);
+    await yo("select guardar_cobro($1,'Seguro casa','210',7,'dia','31',true)", [n.id]);
+    n = (await d()).cobros.find((c) => c.id === n.id);
+    a.deepEqual([n.concepto, n.importe, n.mes, n.dia], ['Seguro casa', 210, 7, 31]);
+    for (const malo of [
+      ['', '5', null, '', ''],
+      ['x', '', null, '', ''],
+      ['x', '5', 13, '', ''],
+      ['x', '5', null, 'dia', ''],
+    ])
+      await no(crea(...malo));
+    await no(db.como('authenticated', V, "select guardar_cobro($1,'x','1',null,'','',true)", [n.id]));
     await no(db.como('anon', '', "select cobrar('2027-01','1','1')"));
     a.equal((await db.como('authenticated', V, 'select * from pagos')).length, 0);
   }

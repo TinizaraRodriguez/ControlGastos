@@ -28,16 +28,19 @@ Atajos del iPhone (automatización Transacción) hace POST a `/rest/v1/rpc/apunt
 
 - Portada: el menor entre lo que queda del presupuesto y el saldo del banco menos el mínimo. El saldo parte de lo que escribe la usuaria (`ajustes`, con su fecha en `cambiado`) y solo cuenta lo posterior: resta `gastos` y `pagos`, suma `nominas` menos su traspaso. Lo pendiente de pagar este mes también se reserva.
 - Un cobro puede tener `dia`, `cuando` = 'habil' (primer día hábil) o 'semana' (primera semana, se marca a mano). Con `activo = false` está en pausa y no cuenta en nada. `primerHabil` (JS) y `primer_habil` (SQL) deben dar lo mismo.
+- Borrar un cobro lo marca `borrado` y conserva sus `pagos`: si se eliminaran, subiría el saldo. Los nuevos solo se marcan solos a partir de `creado`.
 - Los cobros con día o 'habil' se marcan solos en `datos()` al llegar la fecha; desmarcar deja la fila con `pagado = false` para que no se vuelva a marcar.
-- El botón del ojo oculta saldos, nómina, traspasos y ahorro (`privado()`); empieza oculto. Todo importe nuevo de las cuentas debe pasar por `privado()`.
+- Cada bloque con importes tiene su ojo (`ZONAS`). Todo importe se pinta con `privado(n, zona)` y se edita con `campoImporte(texto, n, zona)`, para que nada se vea si el bloque está oculto.
 
 ## Comandos
 - `npm run dev`: app en http://127.0.0.1:8200 con una base de prueba en memoria (demo@demo.es / prueba123).
 - `npm run dev:real`: igual, pero contra el Supabase de verdad.
 - `npm test`: base de datos, permisos y previsión.
+- `npm run db`: ejecuta `supabase/privado.sql` en Supabase. Necesita `SUPABASE_ACCESS_TOKEN` en `.env`, que nunca se sube.
+- `npm run publicar`: tests, base de datos y `git push`, en ese orden. Antes hay que hacer el commit.
 
 ## Al cambiar cosas
-- Un cambio en la base de datos va en `esquema.sql` y en `privado.sql`, y se ejecuta en el SQL Editor de Supabase.
+- Un cambio en la base de datos va en `esquema.sql` y en `privado.sql`, y se aplica con `npm run db`. El script se ejecuta entero cada vez, así que todo tiene que poder repetirse.
 - Toda tabla nueva lleva `user_id`, RLS y permisos explícitos para `authenticated`; nada para `anon`.
 - Los textos que vienen de fuera (comercios) se pintan como texto, nunca con `innerHTML`.
 - Para publicar basta con `git push` a `main`: GitHub Pages sirve la raíz.
