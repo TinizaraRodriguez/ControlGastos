@@ -629,7 +629,7 @@ function conectar(v) {
     e('h2', '', 'Hoja de Google (en el ordenador)'),
     pasos([
       'En la hoja, abre Extensiones > Apps Script.',
-      'Pulsa + junto a Archivos, elige Secuencia de comandos y pega este código.',
+      'Pulsa + junto a Archivos, elige app script y pega este código.',
       'Elige la función conectar, pulsa Ejecutar y acepta los permisos.',
     ]),
     copia('Código para la hoja', API.codigoHoja(C, D.token), true),
