@@ -484,12 +484,21 @@ h2 + .bt + .s {
 .banco {
   display: flex;
   align-items: center;
-  gap: 12px;
-  width: 100%;
-  padding: 12px 14px;
+  gap: 6px;
+  padding: 4px 6px 4px 0;
   margin-bottom: 12px;
   border-radius: 18px;
   background: var(--s);
+}
+.banco .editar {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  padding: 8px 0 8px 14px;
+  border-radius: 18px;
 }
 .banco .m {
   flex: 1;
@@ -498,6 +507,84 @@ h2 + .bt + .s {
 .banco .m b {
   display: block;
 }
-.banco > b {
+.banco .editar > b {
   font-size: 20px;
+}
+.ojo {
+  color: var(--g);
+  background: none;
+}
+
+.avisos {
+  display: grid;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.prox {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--l);
+  border-radius: 18px;
+}
+.prox .row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+.prox .row > span {
+  min-width: 0;
+}
+.prox .s {
+  display: block;
+}
+.cobro {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.cobro + .cobro {
+  border-top: 1px solid var(--l);
+}
+.cobro .mv {
+  flex: 1;
+  min-width: 0;
+}
+.marca {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  margin-left: -10px;
+  display: grid;
+  place-items: center;
+}
+.marca::before {
+  content: '';
+  grid-area: 1 / 1;
+  width: 26px;
+  height: 26px;
+  border: 2px solid var(--g);
+  border-radius: 8px;
+}
+.marca[aria-checked='true']::before {
+  border-color: var(--a);
+  background: var(--a);
+}
+.marca svg {
+  grid-area: 1 / 1;
+  width: 18px;
+  height: 18px;
+  z-index: 1;
+  color: var(--ai);
+  stroke-width: 3;
+}
+
+.pausa .mv {
+  color: var(--g);
+}
+.pausa .activar {
+  flex: none;
+  width: auto;
+  min-height: 44px;
 }

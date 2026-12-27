@@ -26,7 +26,10 @@ Atajos del iPhone (automatización Transacción) hace POST a `/rest/v1/rpc/apunt
 - Los gastos de un mes se pagan con la nómina cobrada a finales del mes anterior.
 - La cuenta de la nómina no debe bajar del mínimo antes de cobrar.
 
-- Portada: el menor entre lo que queda del presupuesto y el saldo del banco menos el mínimo. El saldo parte de lo que escribe la usuaria y resta lo apuntado después; la nómina, los cobros fijos y los traspasos no se aplican solos.
+- Portada: el menor entre lo que queda del presupuesto y el saldo del banco menos el mínimo. El saldo parte de lo que escribe la usuaria (`ajustes`, con su fecha en `cambiado`) y solo cuenta lo posterior: resta `gastos` y `pagos`, suma `nominas` menos su traspaso. Lo pendiente de pagar este mes también se reserva.
+- Un cobro puede tener `dia`, `cuando` = 'habil' (primer día hábil) o 'semana' (primera semana, se marca a mano). Con `activo = false` está en pausa y no cuenta en nada. `primerHabil` (JS) y `primer_habil` (SQL) deben dar lo mismo.
+- Los cobros con día o 'habil' se marcan solos en `datos()` al llegar la fecha; desmarcar deja la fila con `pagado = false` para que no se vuelva a marcar.
+- El botón del ojo oculta saldos, nómina, traspasos y ahorro (`privado()`); empieza oculto. Todo importe nuevo de las cuentas debe pasar por `privado()`.
 
 ## Comandos
 - `npm run dev`: app en http://127.0.0.1:8200 con una base de prueba en memoria (demo@demo.es / prueba123).

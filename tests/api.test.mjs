@@ -27,4 +27,24 @@ a.equal(p.mesBajo, 1);
 base.mensual = [{ mes: '2027-01', categoria: 'Comida', importe: 40 }];
 a.equal(API.prevision(base, '2027-01-10').bajo, 900);
 a.equal(API.prevision(base, '2027-02-01').bajo, 1260);
+const cs = [
+  { id: 1, concepto: 'Google One', importe: 99, mes: 1, dia: 5 },
+  { id: 2, concepto: 'Alquiler', importe: 450, mes: null, dia: 1 },
+  { id: 3, concepto: 'iCloud', importe: 1, mes: null, dia: 1 },
+  { id: 4, concepto: 'Seguro', importe: 845, mes: 3, dia: null },
+];
+const ver = (hoy, pag = []) =>
+  API.proximos(cs, new Set(pag), hoy)
+    .map((x) => x.concepto + x.faltan)
+    .join();
+a.equal(ver('2026-12-27'), 'Alquiler5,Google One9');
+a.equal(ver('2027-01-05', ['2|2027-01']), 'Google One0');
+a.equal(ver('2027-02-10'), 'Seguro19');
+a.equal(ver('2027-03-20', ['4|2027-03']), 'Alquiler12');
+cs[1] = { ...cs[1], dia: null, cuando: 'habil' };
+cs.push({ id: 5, concepto: 'Garaje', importe: 85, mes: null, dia: null, cuando: 'semana' });
+cs.push({ id: 6, concepto: 'Gimnasio', importe: 45, mes: null, dia: 2, activo: false });
+a.equal(ver('2026-12-27', ['5|2026-12']), 'Garaje5,Alquiler8,Google One9');
+a.equal(ver('2027-01-06', ['1|2027-01', '2|2027-01']), 'Garaje0');
+a.equal(ver('2027-04-25', ['5|2027-04', '4|2027-03']), 'Garaje6,Alquiler8');
 console.log('API OK');

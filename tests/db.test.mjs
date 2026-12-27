@@ -87,5 +87,72 @@ if (process.argv[1].endsWith('db.test.mjs')) {
     await db.como('authenticated', U, "select poner('ajuste','Saldo en el banco','673,60')");
     a.equal(+(await d()).saldo.ahora, 673.6);
   }
+  {
+    // saldo: nómina, traspaso, cobros con día y cobros marcados a mano
+    const yo = (q, p) => db.como('authenticated', U, q, p);
+    const saldo = async () => +(await d()).saldo.ahora;
+    const mes = new Date().toISOString().slice(0, 7);
+    await db.query('delete from pagos');
+    await yo("select poner('ajuste','Saldo en el banco','1000')");
+    await db.query('update cobros set dia = null, mes = null');
+    a.equal(await saldo(), 1000);
+    const ids = (await d()).cobros.map((c) => c.id);
+    await yo('select marcar($1,$2,true,false)', [ids[0], mes]);
+    a.equal(await saldo(), 500);
+    await yo('select marcar($1,$2,false,false)', [ids[0], mes]);
+    a.equal(await saldo(), 1000);
+    await yo('select marcar($1,$2,true,true)', [ids[0], mes]);
+    a.equal(await saldo(), 1000);
+    await yo("select cobrar($1,'1.600,50','')", [mes]);
+    a.equal(await saldo(), 2400.5);
+    await no(yo("select cobrar($1,'','')", [mes]));
+    await yo('select descobrar($1)', [mes]);
+    a.equal(await saldo(), 1000);
+    // saldo escrito el 20 de enero de hace un año: el día 31 cuenta desde enero y se ajusta a febrero
+    await db.query("update ajustes set cambiado = '2026-01-20T10:00Z' where clave = 'Saldo en el banco'");
+    await db.query('delete from pagos; ').catch(() => {});
+    await db.query('delete from gastos');
+    await yo("select cambiar_cobro($1,'10','dia','31',true)", [ids[1]]);
+    await yo("select cambiar_cobro($1,'1','dia','15',true)", [ids[2]]);
+    await d();
+    const p = (await db.query("select cobro_id c, mes, fecha from pagos where mes < '2026-04' order by 1,2"))
+      .rows;
+    a.deepEqual(
+      p.filter((x) => x.c === ids[1]).map((x) => x.fecha.toISOString().slice(0, 10)),
+      ['2026-01-31', '2026-02-28', '2026-03-31'],
+    );
+    a.equal(p.filter((x) => x.c === ids[2]).length, 3);
+    const total = async (c, extra = '') =>
+      +(await db.query(`select count(*) n from pagos where cobro_id = ${c} ${extra}`)).rows[0].n;
+    const antes = await saldo();
+    // el 15 de enero es anterior al saldo: figura como pagado, pero no se resta
+    a.equal(antes, 1000 - 10 * (await total(ids[1])) - ((await total(ids[2])) - 1));
+    // desmarcar uno automático no vuelve a marcarse
+    await yo("select marcar($1,'2026-02',false,false)", [ids[1]]);
+    a.equal(await saldo(), antes + 10);
+    a.equal(await saldo(), antes + 10);
+    await no(yo("select cambiar_cobro($1,'10','dia','40',true)", [ids[1]]));
+    // alquiler el primer día hábil, y en pausa no se marca ninguno
+    await db.query('delete from pagos where cobro_id = ' + ids[0]);
+    await yo("select cambiar_cobro($1,'500','habil','',true)", [ids[0]]);
+    await d();
+    a.deepEqual(
+      (
+        await db.query(`select fecha from pagos where cobro_id = ${ids[0]} and mes < '2026-06' order by mes`)
+      ).rows.map((x) => x.fecha.toISOString().slice(0, 10)),
+      ['2026-01-02', '2026-02-02', '2026-03-02', '2026-04-01', '2026-05-04'],
+    );
+    await db.query('delete from pagos where cobro_id = ' + ids[0]);
+    await yo("select cambiar_cobro($1,'500','habil','',false)", [ids[0]]);
+    await d();
+    a.equal(await total(ids[0]), 0);
+    a.ok(
+      !(await db.como('anon', '', 'select exportar($1) x', [(await d()).token]))[0].x.cobros.some(
+        (c) => c.id === ids[0],
+      ),
+    );
+    await no(db.como('anon', '', "select cobrar('2027-01','1','1')"));
+    a.equal((await db.como('authenticated', V, 'select * from pagos')).length, 0);
+  }
   console.log('SQL OK');
 }

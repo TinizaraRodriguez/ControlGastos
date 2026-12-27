@@ -58,7 +58,7 @@ var API = (function () {
           x = (g && g[c]) || 0;
         resta += k < ahora && g ? x : Math.max(l, x);
       });
-      var cob = d.cobros.reduce(function (t, c) {
+      var cob = d.cobros.filter(activo).reduce(function (t, c) {
           return t + (c.mes == null || c.mes === m ? Number(c.importe) : 0);
         }, 0),
         t = Number(d.traspasos[m === 1 ? 12 : m - 1] || 0);
@@ -75,6 +75,14 @@ var API = (function () {
     };
   }
   function monta(d, mes, hoy) {
+    const pagados = new Set((d.pagos || []).map((p) => p.cobro + '|' + p.mes));
+    const esteMes = hoy.slice(0, 7);
+    const porPagar = d.cobros.filter(
+      (c) =>
+        activo(c) &&
+        (c.mes == null || c.mes === Number(esteMes.slice(5))) &&
+        !pagados.has(c.id + '|' + esteMes),
+    );
     var m = Number(mes.slice(5)),
       ga = {};
     d.limites = d.limites || {};
@@ -99,6 +107,11 @@ var API = (function () {
       categorias: CATS.concat('No contar'),
       gastos: l,
       token: d.token,
+      nominas: d.nominas || {},
+      traspasos: d.traspasos,
+      proximos: proximos(d.cobros, pagados, hoy),
+      porPagar: d.pagos ? r2(porPagar.reduce((t, c) => t + Number(c.importe), 0)) : 0,
+      sinMarcar: porPagar.filter((c) => !c.dia && !c.cuando).length,
       saldo: d.saldo ? { ahora: Number(d.saldo.ahora), desde: dia(new Date(d.saldo.desde)) } : null,
       ajustes: d.ajustes || {},
       grupos: CATS.map(function (c) {
@@ -116,12 +129,52 @@ var API = (function () {
             concepto: c.concepto,
             importe: Number(c.importe),
             dia: c.dia,
+            cuando: c.cuando,
+            activo: activo(c),
             anual: c.mes != null,
+            pagado: pagados.has(c.id + '|' + mes),
           };
         }),
       traspaso: Number(d.traspasos[m] || 0),
       prev: prevision(d, hoy),
     };
+  }
+  // Cobros fijos sin pagar que conviene tener presentes: los anuales con 45 días y los demás con 14.
+  // Primer día de lunes a viernes que no sea 1 de enero, 1 de mayo o 1 de noviembre. Igual que primer_habil en SQL.
+  function primerHabil(anio, mes) {
+    for (let d = 1; ; d++) {
+      const semana = new Date(Date.UTC(anio, mes - 1, d)).getUTCDay();
+      if (semana && semana < 6 && !(d === 1 && [1, 5, 11].includes(mes))) return d;
+    }
+  }
+  function activo(c) {
+    return c.activo !== false;
+  }
+  function proximos(cobros, pagados, hoy) {
+    const [a, m, d] = hoy.split('-').map(Number);
+    const base = Date.UTC(a, m - 1, d);
+    const lista = [];
+    for (let i = 0; i < 3; i++) {
+      const f = new Date(Date.UTC(a, m - 1 + i, 1));
+      const mes = f.toISOString().slice(0, 7);
+      const ultimo = new Date(Date.UTC(a, m + i, 0)).getUTCDate();
+      cobros.filter(activo).forEach((c) => {
+        const anual = c.mes != null;
+        if ((anual && c.mes !== f.getUTCMonth() + 1) || pagados.has(c.id + '|' + mes)) return;
+        const dia =
+          c.cuando === 'habil'
+            ? primerHabil(f.getUTCFullYear(), f.getUTCMonth() + 1)
+            : c.dia && Math.min(c.dia, ultimo);
+        const semana = c.cuando === 'semana';
+        if (!anual && ((!dia && !semana) || c.importe < 20)) return;
+        const vence = Date.UTC(a, m - 1 + i, dia || 1);
+        if (dia && vence < base) return;
+        const faltan = Math.max(0, Math.round((vence - base) / 864e5));
+        if (faltan > (anual ? 45 : 14)) return;
+        lista.push({ concepto: c.concepto, importe: Number(c.importe), mes, dia, semana, faltan });
+      });
+    }
+    return lista.sort((x, y) => x.faltan - y.faltan).slice(0, 3);
   }
   function datos(mes) {
     var hoy = dia(new Date());
@@ -145,6 +198,7 @@ var API = (function () {
   }
   return {
     prevision: prevision,
+    proximos: proximos,
     datos: datos,
     sesion: function () {
       return cli()
@@ -214,6 +268,22 @@ var API = (function () {
     poner: function (q, c, i, mes) {
       return luego(rpc('poner', { p_que: q, p_cual: c, p_importe: i }), mes);
     },
+    cambiarCobro: (id, c, mes) =>
+      luego(
+        rpc('cambiar_cobro', {
+          p_id: id,
+          p_importe: c.importe,
+          p_cuando: c.cuando,
+          p_dia: c.dia,
+          p_activo: c.activo,
+        }),
+        mes,
+      ),
+    marcar: (id, mesCobro, pagado, incluido, mes) =>
+      luego(rpc('marcar', { p_cobro: id, p_mes: mesCobro, p_pagado: pagado, p_incluido: incluido }), mes),
+    cobrar: (mesNomina, nomina, traspaso, mes) =>
+      luego(rpc('cobrar', { p_mes: mesNomina, p_nomina: nomina, p_traspaso: traspaso }), mes),
+    descobrar: (mesNomina, mes) => luego(rpc('descobrar', { p_mes: mesNomina }), mes),
     nuevoCodigo: function (mes) {
       return luego(rpc('nuevo_codigo'), mes);
     },
