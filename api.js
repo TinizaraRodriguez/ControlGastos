@@ -99,6 +99,7 @@ var API = (function () {
       categorias: CATS.concat('No contar'),
       gastos: l,
       token: d.token,
+      saldo: d.saldo ? { ahora: Number(d.saldo.ahora), desde: dia(new Date(d.saldo.desde)) } : null,
       ajustes: d.ajustes || {},
       grupos: CATS.map(function (c) {
         var x = Number(d.limites[c] || 0),

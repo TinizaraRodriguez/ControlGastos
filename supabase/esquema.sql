@@ -25,6 +25,8 @@ create table if not exists public.traspasos (
 create table if not exists public.ajustes (
   user_id uuid not null default auth.uid() references auth.users on delete cascade,
   clave text not null, valor numeric(10,2) not null, primary key (user_id, clave));
+-- Guarda cuándo se cambió cada dato: el saldo del banco cuenta desde ese momento.
+alter table public.ajustes add column if not exists cambiado timestamptz not null default now();
 create table if not exists public.reglas (
   id bigint generated always as identity primary key,
   user_id uuid not null default auth.uid() references auth.users on delete cascade,
@@ -84,8 +86,10 @@ begin
   insert into public.limites values (u,'Comida',120),(u,'Gasolina',60),(u,'Luz',40),(u,'Personal',260);
   insert into public.cobros (user_id, concepto, importe, mes, dia) values (u,'Alquiler',500,null,1),(u,'Suscripción',10,null,4),(u,'Seguro',600,3,null);
   insert into public.traspasos select u, m, 200 from generate_series(1,12) m;
-  insert into public.ajustes values (u,'Nómina neta',1500),(u,'Saldo inicial cuenta nómina',500),
+  insert into public.ajustes (user_id, clave, valor) values (u,'Nómina neta',1500),(u,'Saldo inicial cuenta nómina',500),
     (u,'Saldo inicial cuenta ahorro',0),(u,'Mínimo en cuenta nómina',300);
+  insert into public.ajustes (user_id, clave, valor)
+    select u, 'Saldo en el banco', valor from public.ajustes where user_id = u and clave = 'Saldo inicial cuenta nómina';
   insert into public.reglas (user_id, texto, categoria)
     select u, x, c from (values
       ('Comida','mercadona,hiperdino,superdino,spar,lidl,aldi,carrefour,alcampo,hipercor,supermercado'),
@@ -93,6 +97,11 @@ begin
       ('Personal','zara,bershka,stradivarius,pull bear,primark,h m,mango,lefties,cinesa,yelmo,mcdonald s,mcdonalds,burger king,starbucks')
     ) v(c, l), unnest(string_to_array(l, ',')) x;
 end $$;
+
+-- Para quien ya usaba la app antes de que existiera el saldo del banco.
+insert into public.ajustes (user_id, clave, valor)
+  select user_id, 'Saldo en el banco', valor from public.ajustes where clave = 'Saldo inicial cuenta nómina'
+  on conflict do nothing;
 
 -- Todo lo que necesita la app para un mes. Con la seguridad de quien llama.
 create or replace function public.datos(p_mes text) returns jsonb language sql stable set search_path = '' as $$
@@ -105,6 +114,9 @@ create or replace function public.datos(p_mes text) returns jsonb language sql s
     'cobros', coalesce((select jsonb_agg(to_jsonb(c) - 'user_id' order by c.id) from public.cobros c), '[]'),
     'traspasos', (select jsonb_object_agg(mes, importe) from public.traspasos),
     'ajustes', (select jsonb_object_agg(clave, valor) from public.ajustes),
+    'saldo', (select jsonb_build_object('desde', a.cambiado, 'ahora', a.valor -
+        coalesce((select sum(g.importe) from public.gastos g where g.fecha > a.cambiado), 0))
+      from public.ajustes a where a.clave = 'Saldo en el banco'),
     'token', (select token from public.llaves)) $$;
 
 create or replace function public.anadir(p_importe text, p_categoria text, p_comercio text, p_fecha timestamptz) returns void
@@ -136,7 +148,7 @@ begin
   if p_que = 'limite' then update public.limites set importe = n where categoria = p_cual;
   elsif p_que = 'cobro' then update public.cobros set importe = n where id = p_cual::bigint;
   elsif p_que = 'traspaso' then update public.traspasos set importe = n where mes = p_cual::smallint;
-  elsif p_que = 'ajuste' then update public.ajustes set valor = n where clave = p_cual;
+  elsif p_que = 'ajuste' then update public.ajustes set valor = n, cambiado = now() where clave = p_cual;
   else raise exception 'No se puede cambiar'; end if;
   if not found then raise exception 'No se ha encontrado'; end if;
 end $$;
@@ -153,6 +165,9 @@ begin
   select k.user_id into u from public.llaves k where k.token = apuntar_pago.token;
   if u is null then return 'No se ha apuntado: el código secreto no es correcto.'; end if;
   n := public.a_importe(importe);
+  if n <= 0 and com = '' then
+    return 'La conexión funciona, pero no ha llegado ningún pago. Si acabas de pagar, apúntalo a mano en la app.';
+  end if;
   select x.categoria into r from public.reglas x where x.user_id = u and position(public.normal(x.texto) in public.normal(com)) > 0 order by x.id desc limit 1;
   c := coalesce(r, 'Personal');
   insert into public.gastos (user_id, importe, comercio, categoria, origen, revisar)

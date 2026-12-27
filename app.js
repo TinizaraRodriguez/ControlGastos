@@ -179,52 +179,69 @@ function hist(l, sin, max) {
   });
   return c;
 }
+// Cifra grande: lo que queda del presupuesto, sin pasar nunca de lo que permite la cuenta del banco.
+function portada() {
+  const suma = (k) => D.grupos.reduce((t, g) => t + g[k], 0);
+  const limite = suma('limite');
+  const presupuesto = suma('queda');
+  const actual = D.hoy.slice(0, 7) === D.mes;
+  const minimo = D.prev.minimo;
+  const enBanco = actual && D.saldo ? D.saldo.ahora - minimo : Infinity;
+  const manda = enBanco < presupuesto;
+  const cifra = Math.min(enBanco, presupuesto);
+  const [anio, mes] = D.mes.split('-');
+  const dias = new Date(anio, mes, 0).getDate() - D.hoy.slice(8) + 1;
+  const alDia =
+    actual && cifra > 0 && dias > 1 ? ' Son ' + eu(cifra / dias) + ' al día hasta fin de mes.' : '';
+
+  let titulo = actual ? 'Te queda este mes' : D.mes > D.hoy ? 'Tendrás para gastar' : 'Te sobró';
+  let texto = 'Llevas ' + eu(suma('gastado')) + ' de ' + eu(limite) + '.' + alDia;
+  if (manda) {
+    titulo = cifra < 0 ? 'Te falta para tu mínimo' : 'Puedes gastar hasta cobrar';
+    texto = 'Tienes ' + eu(D.saldo.ahora) + ' en el banco y hay que dejar ' + eu(minimo) + '.' + alDia;
+  } else if (cifra < 0) titulo = 'Te has pasado';
+
+  const caja = e(
+    'div',
+    'hero ' + (cifra < 0 ? 'x' : ''),
+    e('span', 's', titulo),
+    e('b', 'n q', eu(Math.abs(cifra))),
+    e('p', 's', texto),
+  );
+  caja.querySelector('b').style.fontSize = '52px';
+  return caja;
+}
+function banco() {
+  const [, mes, dia] = D.saldo.desde.split('-');
+  return bot(
+    'banco',
+    () =>
+      fPon(
+        'Saldo en el banco',
+        D.saldo.ahora,
+        'ajuste',
+        'Saldo en el banco',
+        '¿Cuánto tienes ahora en la cuenta de la nómina?',
+      ),
+    e(
+      'span',
+      'm',
+      e('b', '', 'En el banco'),
+      e('span', 's', 'Saldo del ' + dia + '/' + mes + ' menos lo apuntado. Toca para ponerlo al día.'),
+    ),
+    e('b', 'n', eu(D.saldo.ahora)),
+  );
+}
 function pinta() {
   if (!D) return;
   document.querySelector('nav').hidden = false;
   var v = $('vi');
   v.textContent = '';
   if (V === 'inicio') {
-    var T = e('div', 'tapa', cabMes());
-    v.append(T);
-    var q = 0,
-      li = 0,
-      ga = 0;
-    D.grupos.forEach(function (g) {
-      q += g.queda;
-      li += g.limite;
-      ga += g.gastado;
-    });
-    var act = D.hoy.slice(0, 7) === D.mes,
-      p = D.mes.split('-'),
-      n = new Date(p[0], p[1], 0).getDate() - D.hoy.slice(8) + 1,
-      h = e(
-        'div',
-        'hero ' + (q < 0 ? 'x' : ''),
-        e(
-          'span',
-          's',
-          q < 0
-            ? 'Te has pasado'
-            : act
-              ? 'Te queda este mes'
-              : D.mes > D.hoy
-                ? 'Tendrás para gastar'
-                : 'Te sobró',
-        ),
-        e('b', 'n q', eu(Math.abs(q))),
-        e(
-          'p',
-          's',
-          'Llevas ' +
-            eu(ga) +
-            ' de ' +
-            eu(li) +
-            (act && q > 0 && n > 1 ? '. Son ' + eu(q / n) + ' al día hasta fin de mes.' : '.'),
-        ),
-      );
-    h.querySelector('b').style.fontSize = '52px';
-    T.append(h);
+    const tapa = e('div', 'tapa', cabMes());
+    v.append(tapa);
+    tapa.append(portada());
+    if (D.saldo && D.hoy.slice(0, 7) === D.mes) v.append(banco());
     var r = e('div', 'rej');
     D.grupos.forEach(function (g) {
       var t = bot(
@@ -321,6 +338,7 @@ function pinta() {
     );
     var z = e('div', 'li');
     Object.keys(D.ajustes)
+      .filter((k) => k !== 'Saldo en el banco')
       .sort()
       .forEach(function (k) {
         z.append(edi(k, '', D.ajustes[k], 'ajuste', k));
@@ -599,7 +617,7 @@ function conectar(v) {
     e('div', 'cab', a, e('h1', '', 'Conectar'), hu),
     e('h2', '', 'Apple Pay (en el iPhone)'),
     pasos([
-      'Abre Atajos, entra en Automatización y crea una nueva de tipo Transacción. Elige tu tarjeta y «Ejecutar inmediatamente».',
+      'Abre Atajos, entra en Automatización y crea una nueva de tipo Cartera (Transacción en iOS 17 y 18). Elige tu tarjeta y «Ejecutar inmediatamente».',
       'Añade la acción «Obtener contenido de URL» y pega la dirección. En «Mostrar más», elige el método POST.',
       'En Cabeceras, añade una llamada apikey y pega la clave pública.',
       'En Cuerpo, elige JSON y añade tres campos de texto: token (el código secreto), importe (Entrada del atajo > Importe) y comercio (Entrada del atajo > Comercio).',

@@ -47,6 +47,7 @@ if (process.argv[1].endsWith('db.test.mjs')) {
   console.log(await pay('70', 'DISA'));
   console.log(await pay('12,5', 'Bar Pepe'));
   console.log(await pay('', ''));
+  console.log(await pay('', 'Kiosko'));
   console.log(await pay('5', 'x', 'malo'));
   let r = await d();
   a.equal(r.gastos.length, 4);
@@ -79,5 +80,12 @@ if (process.argv[1].endsWith('db.test.mjs')) {
   a.equal((await db.como('anon', '', 'select exportar($1) x', [t]))[0].x.gastos.length, 5);
   await db.como('authenticated', U, 'select nuevo_codigo()');
   await no(db.como('anon', '', 'select exportar($1)', [t]));
+  {
+    const s0 = (await d()).saldo.ahora;
+    await pay('10', 'Mercadona', (await d()).token);
+    a.equal(+(await d()).saldo.ahora, s0 - 10);
+    await db.como('authenticated', U, "select poner('ajuste','Saldo en el banco','673,60')");
+    a.equal(+(await d()).saldo.ahora, 673.6);
+  }
   console.log('SQL OK');
 }

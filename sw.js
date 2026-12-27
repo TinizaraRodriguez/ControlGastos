@@ -1,5 +1,5 @@
 // Guarda la app (no tus datos) para que abra rápido y también sin cobertura.
-var N = 'mis-gastos-2';
+var N = 'mis-gastos-3';
 self.addEventListener('install', function () {
   self.skipWaiting();
 });

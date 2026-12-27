@@ -480,3 +480,24 @@ h2 + .bt + .s {
 .ent .enl + .enl {
   margin-top: -14px;
 }
+
+.banco {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  border-radius: 18px;
+  background: var(--s);
+}
+.banco .m {
+  flex: 1;
+  min-width: 0;
+}
+.banco .m b {
+  display: block;
+}
+.banco > b {
+  font-size: 20px;
+}
