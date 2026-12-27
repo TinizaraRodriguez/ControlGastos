@@ -1,42 +1,223 @@
 // Habla con Supabase y calcula lo que muestra la app.
-var API=(function(){
-var ANIO=2027,CATS=['Comida','Gasolina','Luz','Personal'],ZONA='Atlantic/Canary',sb,C=window.CONFIG||{};
-function cli(){return sb||(sb=supabase.createClient(C.url,C.clave))}
-function dia(d){return new Intl.DateTimeFormat('en-CA',{timeZone:ZONA,year:'numeric',month:'2-digit',day:'2-digit'}).format(d)}
-function hora(d){return new Intl.DateTimeFormat('es-ES',{timeZone:ZONA,hour:'2-digit',minute:'2-digit'}).format(d)}
-function r2(n){return Math.round(n*100)/100}
-function rpc(f,a){return cli().rpc(f,a||{}).then(function(r){if(!r.error)return r.data;var x=new Error(r.error.message);if(r.status===401||r.error.code==='PGRST301'||r.error.code==='PGRST303')x.fuera=true;throw x})}
-// Meses pasados con lo gastado de verdad; los que faltan, con el presupuesto.
-function prevision(d,hoy){
- var real={},ahora=hoy.slice(0,7),aj=d.ajustes||{};
- d.mensual.forEach(function(x){(real[x.mes]=real[x.mes]||{})[x.categoria]=Number(x.importe)});
- var nom=aj['Saldo inicial cuenta nómina']||0,aho=aj['Saldo inicial cuenta ahorro']||0,bajo=null;
- for(var m=1;m<=12;m++){var k=ANIO+'-'+('0'+m).slice(-2),g=real[k],resta=0;
-  CATS.forEach(function(c){var l=d.limites[c]||0,x=g&&g[c]||0;resta+=k<ahora&&g?x:Math.max(l,x)});
-  var cob=d.cobros.reduce(function(t,c){return t+(c.mes==null||c.mes===m?Number(c.importe):0)},0),t=Number(d.traspasos[m===1?12:m-1]||0);
-  nom=r2(nom+(aj['Nómina neta']||0)-cob-resta-t);aho=r2(aho+t);if(!bajo||nom<bajo.n)bajo={n:nom,m:m}}
- return {anio:ANIO,ahorro:aho,bajo:bajo.n,mesBajo:bajo.m,minimo:aj['Mínimo en cuenta nómina']||0}}
-function monta(d,mes,hoy){
- var m=Number(mes.slice(5)),ga={};d.limites=d.limites||{};d.traspasos=d.traspasos||{};
- var l=d.gastos.map(function(g){var f=new Date(g.fecha),n=Number(g.importe);ga[g.categoria]=(ga[g.categoria]||0)+n;
-  return {id:g.id,fecha:dia(f),hora:g.origen==='Apple Pay'?hora(f):'',importe:n,comercio:g.comercio,categoria:g.categoria,revisar:g.revisar}});
- return {mes:mes,hoy:hoy,categorias:CATS.concat('No contar'),gastos:l,token:d.token,ajustes:d.ajustes||{},
-  grupos:CATS.map(function(c){var x=Number(d.limites[c]||0),y=r2(ga[c]||0);return {nombre:c,limite:x,gastado:y,queda:r2(x-y)}}),
-  cobros:d.cobros.filter(function(c){return c.mes==null||c.mes===m}).map(function(c){return {id:c.id,concepto:c.concepto,importe:Number(c.importe),dia:c.dia,anual:c.mes!=null}}),
-  traspaso:Number(d.traspasos[m]||0),prev:prevision(d,hoy)}}
-function datos(mes){var hoy=dia(new Date());mes=mes||hoy.slice(0,7);
- return rpc('datos',{p_mes:mes}).then(function(d){return d.token?d:rpc('iniciar').then(function(){return rpc('datos',{p_mes:mes})})}).then(function(d){return monta(d,mes,hoy)})}
-function luego(p,mes){return p.then(function(){return datos(mes)})}
-return {prevision:prevision,datos:datos,
- sesion:function(){return cli().auth.getSession().then(function(r){return r.data.session})},
- entrar:function(m,p){return cli().auth.signInWithPassword({email:m,password:p}).then(function(r){if(r.error)throw r.error})},
- salir:function(){return cli().auth.signOut({scope:'local'})},
- anadir:function(g,mes){var f=g.fecha===dia(new Date())?new Date().toISOString():g.fecha+'T12:00:00Z';return luego(rpc('anadir',{p_importe:g.importe,p_categoria:g.categoria,p_comercio:g.comercio,p_fecha:f}),mes)},
- cambiar:function(g,mes){return luego(rpc('cambiar',{p_id:g.id,p_importe:g.importe,p_categoria:g.categoria,p_recordar:g.recordar}),mes)},
- borrar:function(id,mes){return luego(rpc('borrar',{p_id:id}),mes)},
- poner:function(q,c,i,mes){return luego(rpc('poner',{p_que:q,p_cual:c,p_importe:i}),mes)},
- nuevoCodigo:function(mes){return luego(rpc('nuevo_codigo'),mes)},
- codigoHoja:function(c,t){return `// Trae a esta hoja lo que hay en la app Mis gastos. No compartas este código: lleva tu código secreto.
+var API = (function () {
+  var ANIO = 2027,
+    CATS = ['Comida', 'Gasolina', 'Luz', 'Personal'],
+    ZONA = 'Atlantic/Canary',
+    sb,
+    C = window.CONFIG || {};
+  function cli() {
+    return sb || (sb = supabase.createClient(C.url, C.clave));
+  }
+  // Lo que trae la dirección al volver de un enlace del correo. Se lee antes de que supabase-js la limpie.
+  const hash = new URLSearchParams(window.location ? window.location.hash.slice(1) : '');
+  const regreso = { recuperar: hash.get('type') === 'recovery', error: hash.get('error_code') };
+  function aqui() {
+    return location.origin + location.pathname;
+  }
+  function dia(d) {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: ZONA,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(d);
+  }
+  function hora(d) {
+    return new Intl.DateTimeFormat('es-ES', { timeZone: ZONA, hour: '2-digit', minute: '2-digit' }).format(d);
+  }
+  function r2(n) {
+    return Math.round(n * 100) / 100;
+  }
+  function rpc(f, a) {
+    return cli()
+      .rpc(f, a || {})
+      .then(function (r) {
+        if (!r.error) return r.data;
+        var x = new Error(r.error.message);
+        if (r.status === 401 || r.error.code === 'PGRST301' || r.error.code === 'PGRST303') x.fuera = true;
+        throw x;
+      });
+  }
+  // Meses pasados con lo gastado de verdad; los que faltan, con el presupuesto.
+  function prevision(d, hoy) {
+    var real = {},
+      ahora = hoy.slice(0, 7),
+      aj = d.ajustes || {};
+    d.mensual.forEach(function (x) {
+      (real[x.mes] = real[x.mes] || {})[x.categoria] = Number(x.importe);
+    });
+    var nom = aj['Saldo inicial cuenta nómina'] || 0,
+      aho = aj['Saldo inicial cuenta ahorro'] || 0,
+      bajo = null;
+    for (var m = 1; m <= 12; m++) {
+      var k = ANIO + '-' + ('0' + m).slice(-2),
+        g = real[k],
+        resta = 0;
+      CATS.forEach(function (c) {
+        var l = d.limites[c] || 0,
+          x = (g && g[c]) || 0;
+        resta += k < ahora && g ? x : Math.max(l, x);
+      });
+      var cob = d.cobros.reduce(function (t, c) {
+          return t + (c.mes == null || c.mes === m ? Number(c.importe) : 0);
+        }, 0),
+        t = Number(d.traspasos[m === 1 ? 12 : m - 1] || 0);
+      nom = r2(nom + (aj['Nómina neta'] || 0) - cob - resta - t);
+      aho = r2(aho + t);
+      if (!bajo || nom < bajo.n) bajo = { n: nom, m: m };
+    }
+    return {
+      anio: ANIO,
+      ahorro: aho,
+      bajo: bajo.n,
+      mesBajo: bajo.m,
+      minimo: aj['Mínimo en cuenta nómina'] || 0,
+    };
+  }
+  function monta(d, mes, hoy) {
+    var m = Number(mes.slice(5)),
+      ga = {};
+    d.limites = d.limites || {};
+    d.traspasos = d.traspasos || {};
+    var l = d.gastos.map(function (g) {
+      var f = new Date(g.fecha),
+        n = Number(g.importe);
+      ga[g.categoria] = (ga[g.categoria] || 0) + n;
+      return {
+        id: g.id,
+        fecha: dia(f),
+        hora: g.origen === 'Apple Pay' ? hora(f) : '',
+        importe: n,
+        comercio: g.comercio,
+        categoria: g.categoria,
+        revisar: g.revisar,
+      };
+    });
+    return {
+      mes: mes,
+      hoy: hoy,
+      categorias: CATS.concat('No contar'),
+      gastos: l,
+      token: d.token,
+      ajustes: d.ajustes || {},
+      grupos: CATS.map(function (c) {
+        var x = Number(d.limites[c] || 0),
+          y = r2(ga[c] || 0);
+        return { nombre: c, limite: x, gastado: y, queda: r2(x - y) };
+      }),
+      cobros: d.cobros
+        .filter(function (c) {
+          return c.mes == null || c.mes === m;
+        })
+        .map(function (c) {
+          return {
+            id: c.id,
+            concepto: c.concepto,
+            importe: Number(c.importe),
+            dia: c.dia,
+            anual: c.mes != null,
+          };
+        }),
+      traspaso: Number(d.traspasos[m] || 0),
+      prev: prevision(d, hoy),
+    };
+  }
+  function datos(mes) {
+    var hoy = dia(new Date());
+    mes = mes || hoy.slice(0, 7);
+    return rpc('datos', { p_mes: mes })
+      .then(function (d) {
+        return d.token
+          ? d
+          : rpc('iniciar').then(function () {
+              return rpc('datos', { p_mes: mes });
+            });
+      })
+      .then(function (d) {
+        return monta(d, mes, hoy);
+      });
+  }
+  function luego(p, mes) {
+    return p.then(function () {
+      return datos(mes);
+    });
+  }
+  return {
+    prevision: prevision,
+    datos: datos,
+    sesion: function () {
+      return cli()
+        .auth.getSession()
+        .then(function (r) {
+          return r.data.session;
+        });
+    },
+    entrar: function (m, p) {
+      return cli()
+        .auth.signInWithPassword({ email: m, password: p })
+        .then(function (r) {
+          if (r.error) throw r.error;
+        });
+    },
+    // Devuelve true si ya queda dentro, o false si antes hay que confirmar el correo.
+    async registrar(correo, contrasena) {
+      const { data, error } = await cli().auth.signUp({
+        email: correo,
+        password: contrasena,
+        options: { emailRedirectTo: aqui() },
+      });
+      if (error) throw error;
+      // Con un correo ya registrado, Supabase no da error: responde sin identidades.
+      if (data.user && data.user.identities && !data.user.identities.length)
+        throw Object.assign(new Error('Ya existe'), { code: 'user_already_exists' });
+      return !!data.session;
+    },
+    async olvido(correo) {
+      const { error } = await cli().auth.resetPasswordForEmail(correo, { redirectTo: aqui() });
+      if (error) throw error;
+    },
+    async nuevaClave(contrasena) {
+      const { error } = await cli().auth.updateUser({ password: contrasena });
+      if (error) throw error;
+      regreso.recuperar = false;
+    },
+    vuelta() {
+      const v = { ...regreso };
+      if (v.error) history.replaceState(null, '', aqui());
+      return v;
+    },
+    salir: function () {
+      return cli().auth.signOut({ scope: 'local' });
+    },
+    anadir: function (g, mes) {
+      var f = g.fecha === dia(new Date()) ? new Date().toISOString() : g.fecha + 'T12:00:00Z';
+      return luego(
+        rpc('anadir', { p_importe: g.importe, p_categoria: g.categoria, p_comercio: g.comercio, p_fecha: f }),
+        mes,
+      );
+    },
+    cambiar: function (g, mes) {
+      return luego(
+        rpc('cambiar', {
+          p_id: g.id,
+          p_importe: g.importe,
+          p_categoria: g.categoria,
+          p_recordar: g.recordar,
+        }),
+        mes,
+      );
+    },
+    borrar: function (id, mes) {
+      return luego(rpc('borrar', { p_id: id }), mes);
+    },
+    poner: function (q, c, i, mes) {
+      return luego(rpc('poner', { p_que: q, p_cual: c, p_importe: i }), mes);
+    },
+    nuevoCodigo: function (mes) {
+      return luego(rpc('nuevo_codigo'), mes);
+    },
+    codigoHoja: function (c, t) {
+      return `// Trae a esta hoja lo que hay en la app Mis gastos. No compartas este código: lleva tu código secreto.
 var MG_URL = ${JSON.stringify(c.url)}, MG_CLAVE = ${JSON.stringify(c.clave)}, MG_TOKEN = ${JSON.stringify(t)};
 
 // Ejecuta esta función una vez.
@@ -67,5 +248,7 @@ function mgEscribe_(nombre, filas, columnas) {
   if (filas.length) h.getRange(2, 1, filas.length, columnas).setValues(filas);
   if (antes > filas.length) h.getRange(filas.length + 2, 1, antes - filas.length, columnas).clearContent();
 }
-`}}
+`;
+    },
+  };
 })();

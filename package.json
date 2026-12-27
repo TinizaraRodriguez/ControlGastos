@@ -1,0 +1,15 @@
+{
+  "name": "control-gastos",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node tests/servidor.mjs",
+    "dev:real": "node tests/servidor.mjs --real",
+    "test": "node tests/db.test.mjs && node tests/api.test.mjs",
+    "format": "prettier --write *.js *.css tests"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.4",
+    "prettier": "^3.10.3"
+  }
+}
