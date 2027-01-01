@@ -16,6 +16,8 @@ var ICO = {
   mas: 'M12 5v14M5 12h14',
   fijos: 'M5 6h14v14H5zM5 10h14M9 4v4M15 4v4',
   hecho: 'M5 12.5l4.5 4.5L19 7.5',
+  ahorro: 'M4 9h16v11H4zM7 9V5h10v4M12 12v5M9.5 14.5 12 17l2.5-2.5',
+  nomina: 'M4 7h16v10H4zM12 9.8a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4zM7 12h.01M17 12h.01',
   ojo: 'M3 12s3.2-6 9-6 9 6 9 6-3.2 6-9 6-9-6-9-6zM12 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z',
   ojoNo:
     'M4 4l16 16M9.8 6.3A9 9 0 0 1 12 6c5.8 0 9 6 9 6a15 15 0 0 1-2.7 3.3M6.3 8A14.5 14.5 0 0 0 3 12s3.2 6 9 6a9 9 0 0 0 4-.9M10.2 10.2a2.5 2.5 0 0 0 3.5 3.5',
@@ -68,6 +70,7 @@ function pide(f, a, ok, mal) {
   API[f].apply(null, a).then(
     function (d) {
       $('ca').hidden = true;
+      if (d.nuevo) return bienvenida(d.conCodigo);
       D = d;
       if (ok) ok();
       pinta();
@@ -136,7 +139,44 @@ function cabMes() {
   b.setAttribute('aria-label', 'Mes siguiente');
   return e('div', 'cab', a, e('h1', '', t[0].toUpperCase() + t.slice(1)), b);
 }
+// Movimientos que no son gastos: ahorro, nómina y cobros fijos.
+function movCuenta(g) {
+  const saca = g.tipo === 'ahorro' && g.importe < 0;
+  const T = {
+    ahorro: {
+      titulo: saca ? 'Sacado de ahorro' : 'A la cuenta de ahorro',
+      texto: 'De la nómina de ' + nombreMes(g.mes || D.hoy),
+      zona: 'nomina',
+      ic: 'ahorro',
+      entra: saca,
+      toca: () => fBorraAhorro(g),
+    },
+    nomina: {
+      titulo: 'Nómina de ' + nombreMes(g.mes || D.hoy),
+      texto: 'Ingreso',
+      zona: 'nomina',
+      ic: 'nomina',
+      entra: true,
+      toca: () => ir('fijos'),
+    },
+    cobro: { titulo: g.concepto, texto: 'Cobro fijo', zona: 'cobros', ic: 'fijos', toca: () => ir('fijos') },
+  }[g.tipo];
+  const i = e('span', 'gl', ic(T.ic));
+  i.style.setProperty('--k', 'var(--' + (T.entra ? 'c0' : 'c7') + ')');
+  return bot(
+    'mv',
+    T.toca,
+    i,
+    e('span', 'm', e('b', '', T.titulo), e('span', 's', T.texto)),
+    e(
+      'b',
+      'n' + (T.entra ? ' entra' : ''),
+      (T.entra && !oculta(T.zona) ? '+' : '') + privado(Math.abs(g.importe), T.zona),
+    ),
+  );
+}
 function mov(g, sin) {
+  if (g.tipo !== 'gasto') return movCuenta(g);
   var l = e(
     'span',
     's',
@@ -237,7 +277,7 @@ const ZONAS = {
   tarjetas: [false, 'los presupuestos'],
   movimientos: [false, 'los movimientos'],
   cobros: [false, 'los cobros fijos'],
-  nomina: [true, 'el traspaso a ahorro'],
+  nomina: [true, 'el ahorro'],
   anio: [true, 'la previsión del año'],
   datos: [true, 'mis datos'],
 };
@@ -297,26 +337,108 @@ function tocaCobrar() {
   return D.saldo && (d >= 25 || d <= 10) && !D.nominas[mesNomina()];
 }
 function fCobrar(mes) {
-  const n = camp('Nómina', oculta('datos') ? '' : num(D.ajustes['Nómina neta']), 'decimal');
-  const t = camp(
-    'Paso a la cuenta de ahorro',
-    oculta('nomina') ? '' : num(D.traspasos[Number(mes.slice(5))]),
-    'decimal',
-  );
-  n.i.placeholder = t.i.placeholder = 'Lo previsto';
+  const n = camp('Nómina que has cobrado', oculta('datos') ? '' : num(D.ajustes['Nómina neta']), 'decimal');
+  n.i.placeholder = 'La de siempre';
   const nota = e(
     'p',
     's',
-    'Se suma la nómina a tu saldo y se resta lo que pasas a ahorro. El traspaso hazlo tú en el banco. Si ya corregiste el saldo con la nómina dentro, no hace falta que la apuntes.',
+    'Se suma a tu saldo. Si ya corregiste el saldo con la nómina dentro, no hace falta que la apuntes. Lo que pases a ahorro se apunta aparte.',
   );
-  abre('Nómina de ' + nombreMes(mes), [n, t, nota], 'He cobrado', () =>
-    $('di').manda('cobrar', [mes, n.i.value, t.i.value, D.mes]),
+  abre('Nómina de ' + nombreMes(mes), [n, nota], 'He cobrado', () =>
+    $('di').manda('cobrar', [mes, n.i.value, D.mes]),
   );
+}
+function fAhorro() {
+  const C = D.prev.ciclo;
+  const que = lista(
+    'Qué has hecho',
+    { pasa: 'He pasado dinero a ahorro', saca: 'He sacado dinero de ahorro' },
+    'pasa',
+  );
+  const i = camp('Importe', oculta('nomina') || C.hay ? '' : num(C.previsto), 'decimal');
+  i.i.placeholder = '0,00';
+  i.i.required = true;
+  const k = e('input');
+  k.type = 'checkbox';
+  const ya = e('label', 'ch', k, 'El saldo que tengo puesto en «En el banco» ya lo cuenta');
+  abre(
+    'Cuenta de ahorro',
+    [que, i, ya, e('p', 's', 'Apunta aquí lo que ya has movido en el banco.')],
+    'Guardar',
+    () => $('di').manda('guardarAhorro', [C.mes, i.i.value, que.i.value === 'saca', k.checked, D.mes]),
+  );
+}
+function fBorraAhorro(g) {
+  const saca = g.importe < 0;
+  abre(
+    saca ? 'Sacado de ahorro' : 'A la cuenta de ahorro',
+    [
+      e('p', '', privado(Math.abs(g.importe), 'nomina') + ', el ' + diaMes(g.fecha + 'T12:00:00Z')),
+      e('p', 's', 'Si te equivocaste, bórralo y apúntalo otra vez. El saldo del banco se corrige solo.'),
+    ],
+    'Borrar',
+    () => $('di').manda('borrarAhorro', [g.id, D.mes]),
+  );
+}
+// Lo ahorrado de verdad, lo previsto y cada movimiento de la cuenta de ahorro.
+function bloqueAhorro() {
+  const P = D.prev;
+  const C = P.ciclo;
+  const ver = (n) => privado(n, 'nomina');
+  const caja = e(
+    'div',
+    'big',
+    e('span', 's', 'Tienes ahorrado'),
+    e('span', 'q n', ver(P.ahorrado)),
+    e(
+      'p',
+      's',
+      'De la nómina de ' +
+        nombreMes(C.mes) +
+        ' has pasado ' +
+        ver(C.pasado) +
+        ' de los ' +
+        ver(C.previsto) +
+        ' previstos.',
+    ),
+    e(
+      'div',
+      'dos',
+      bot(
+        'bt',
+        () =>
+          fPon(
+            'Ahorro previsto',
+            D.traspaso,
+            'traspaso',
+            +D.mes.slice(5),
+            'Con la nómina de ' + nombreMes(D.mes),
+          ),
+        'Cambiar lo previsto',
+      ),
+      bot('bt p', fAhorro, 'Apuntar traspaso'),
+    ),
+  );
+  const nota = e(
+    'p',
+    's nota',
+    'Con la nómina de ' + nombreMes(D.mes) + ' está previsto pasar ' + ver(D.traspaso) + '.',
+  );
+  const l = e('div', 'li');
+  D.ahorros.slice(0, 12).forEach((x) => {
+    const f = movCuenta(x);
+    f.querySelector('.s').textContent =
+      diaMes(x.fecha + 'T12:00:00Z') + ', de la nómina de ' + nombreMes(x.mes);
+    l.append(f);
+  });
+  if (!D.ahorros.length) l.append(e('p', 'vac', 'Aún no has apuntado ningún traspaso.'));
+  return [seccion('Ahorro', 'nomina'), caja, nota, l];
 }
 function avisos() {
   const caja = e('div', 'avisos');
   if (tocaCobrar())
     caja.append(bot('bt p', () => fCobrar(mesNomina()), 'He cobrado la nómina de ' + nombreMes(mesNomina())));
+  if (D.prev.mes.porAhorrar) caja.append(bot('bt', fAhorro, 'Apuntar lo que paso a ahorro'));
   if (!D.proximos.length && !D.sinMarcar) return caja.children.length ? caja : null;
   const lista = e('div', 'prox', e('div', 'cab', e('b', '', 'Próximos cobros'), ojo('proximos')));
   D.proximos.forEach((p) => {
@@ -476,11 +598,22 @@ function fCobro(c) {
   );
   if (nuevo) nombre.i.focus();
 }
-function botonNomina() {
+// Nómina del mes que se está viendo.
+function bloqueNomina() {
+  if (!D.saldo || D.mes > D.hoy.slice(0, 7) || D.mes < D.saldo.desde.slice(0, 7)) return [];
   const n = D.nominas[D.mes];
-  if (!D.saldo || D.mes > D.hoy.slice(0, 7) || D.mes < D.saldo.desde.slice(0, 7)) return null;
-  if (!n) return bot('bt p', () => fCobrar(D.mes), 'He cobrado');
-  return bot('bt', () => pide('descobrar', [D.mes, D.mes]), 'Deshacer cobro');
+  return [
+    seccion('Nómina de ' + nombreMes(D.mes), 'datos'),
+    e(
+      'div',
+      'big',
+      e('span', 's', n ? 'Cobrada el ' + diaMes(n.fecha) : 'Todavía sin cobrar'),
+      e('span', 'q n', privado(n ? Number(n.importe) : D.ajustes['Nómina neta'], 'datos')),
+      n
+        ? bot('bt', () => pide('descobrar', [D.mes, D.mes]), 'Deshacer')
+        : bot('bt p', () => fCobrar(D.mes), 'He cobrado la nómina'),
+    ),
+  ];
 }
 function filaCobro(c) {
   const cuando = c.dia
@@ -577,6 +710,7 @@ function finDeMes() {
       e('div', 'row', e('span', '', 'En el banco ahora'), e('span', 'n', privado(P.ahora, 'banco'))),
       fila('Cobros fijos que faltan', P.porPagar, true),
       fila('Presupuesto por gastar', P.porGastar, true),
+      P.porAhorrar ? fila('Ahorro por pasar', P.porAhorrar, true) : null,
       e('div', 'row total', e('b', '', 'A final de mes'), e('b', 'n', eu(P.fin))),
       ...notas.map((t) => e('p', 's', t)),
     ),
@@ -713,9 +847,9 @@ function pinta() {
       r.append(t);
     });
     v.append(seccion('Presupuestos', 'tarjetas'), r);
-    v.append(seccion('Últimos movimientos', 'movimientos'), hist(D.gastos, false, 5));
+    v.append(seccion('Últimos movimientos', 'movimientos'), hist(D.movimientos, false, 5));
   } else if (V === 'mov') {
-    v.append(cabMes(), seccion('Movimientos', 'movimientos'), hist(D.gastos));
+    v.append(cabMes(), seccion('Movimientos', 'movimientos'), hist(D.movimientos));
   } else if (V === 'fijos') {
     v.append(cabMes());
     var b = e('div', 'li'),
@@ -729,32 +863,8 @@ function pinta() {
       e('p', 'dia', 'Este mes: ' + privado(t, 'cobros')),
       b,
       bot('bt', () => fCobro(), 'Añadir cobro fijo'),
-      seccion('Cuando cobres la nómina', 'nomina'),
-      e(
-        'div',
-        'big',
-        e('span', 's', 'Pasa a la cuenta de ahorro'),
-        e('span', 'q n', privado(D.traspaso, 'nomina')),
-        e(
-          'p',
-          's',
-          D.nominas[D.mes]
-            ? 'Nómina apuntada el ' + diaMes(D.nominas[D.mes].fecha) + '.'
-            : 'El resto se queda en la cuenta de la nómina, donde se cobra todo.',
-        ),
-        e(
-          'div',
-          'dos',
-          bot(
-            'bt',
-            function () {
-              fPon('Traspaso con la nómina de este mes', D.traspaso, 'traspaso', +D.mes.slice(5));
-            },
-            'Cambiar',
-          ),
-          botonNomina(),
-        ),
-      ),
+      ...bloqueNomina(),
+      ...bloqueAhorro(),
     );
     v.append(...previsionAnio());
     var z = e('div', 'li');
@@ -775,7 +885,7 @@ function pinta() {
           function () {
             ir('conectar');
           },
-          'Conectar iPhone y hoja',
+          D.admin ? 'Conectar iPhone y hoja' : 'Conectar iPhone',
         ),
         bot(
           'bt',
@@ -788,6 +898,7 @@ function pinta() {
         ),
       ),
     );
+    if (D.admin) v.append(bot('bt invita', invitar, 'Invitar a otra persona'));
   } else if (V === 'conectar') conectar(v);
   else {
     var g = D.grupos.filter(function (x) {
@@ -1055,14 +1166,19 @@ function conectar(v) {
     copia('Dirección', C.url + '/rest/v1/rpc/apuntar_pago'),
     copia('apikey', C.clave),
     copia('token (secreto)', D.token, true),
-    e('h2', '', 'Hoja de Google (en el ordenador)'),
-    pasos([
-      'En la hoja, abre Extensiones > Apps Script.',
-      'Pulsa + junto a Archivos, elige Apps Script y pega este código.',
-      'Elige la función conectar, pulsa Ejecutar y acepta los permisos.',
-    ]),
-    copia('Código para la hoja', API.codigoHoja(C, D.token), true),
-    e('p', 's', 'La hoja se actualiza sola cada 5 minutos. Los cambios se hacen siempre en la app.'),
+    // La hoja necesita su propio script (Código.gs), que solo tiene quien administra la app.
+    ...(D.admin
+      ? [
+          e('h2', '', 'Hoja de Google (en el ordenador)'),
+          pasos([
+            'En la hoja, abre Extensiones > Apps Script.',
+            'Pulsa + junto a Archivos, elige Apps Script y pega este código.',
+            'Elige la función conectar, pulsa Ejecutar y acepta los permisos.',
+          ]),
+          copia('Código para la hoja', API.codigoHoja(C, D.token), true),
+          e('p', 's', 'La hoja se actualiza sola cada 5 minutos. Los cambios se hacen siempre en la app.'),
+        ]
+      : []),
     e('h2', '', 'Si se te escapa el código secreto'),
     bot(
       'bt d',
@@ -1181,6 +1297,105 @@ function entrar(modo = 'entrar', correo = '', error = '') {
     caja.append(enlace('registro', 'Crear cuenta'), enlace('olvido', 'He olvidado mi contraseña'));
   else caja.append(enlace('entrar', 'Volver a entrar'));
   $('vi').append(caja);
+}
+// Primera vez que entra una persona: escribe sus cifras y ya tiene la app lista.
+function bienvenida(conCodigo) {
+  limpia();
+  const dinero = (texto, obligatorio) => {
+    const c = camp(texto, '', 'decimal');
+    c.i.placeholder = '0,00';
+    c.i.required = !!obligatorio;
+    return c;
+  };
+  const codigo = camp('Código de invitación', '');
+  codigo.i.required = conCodigo;
+  codigo.i.autocapitalize = 'characters';
+  codigo.i.autocomplete = 'off';
+  const nomina = dinero('Lo que cobras al mes (neto)', true);
+  const saldo = dinero('Lo que tienes ahora en esa cuenta', true);
+  const minimo = dinero('Mínimo que quieres dejar siempre (opcional)');
+  const ahorro = dinero('Lo que ya tienes ahorrado (opcional)');
+  const traspaso = dinero('Lo que quieres ahorrar al mes (opcional)');
+  const limites = {
+    Comida: dinero('Comida'),
+    Gasolina: dinero('Gasolina'),
+    Luz: dinero('Luz'),
+    Personal: dinero('Personal'),
+  };
+  const er = e('p', 'er');
+  er.setAttribute('role', 'alert');
+  const y = e('button', 'bt p', 'Empezar');
+  const f = e(
+    'form',
+    '',
+    conCodigo ? codigo : null,
+    e('h2', '', 'Tu cuenta'),
+    nomina,
+    saldo,
+    minimo,
+    e('h2', '', 'Tu ahorro'),
+    ahorro,
+    traspaso,
+    e('h2', '', 'Tu presupuesto de cada mes'),
+    e('div', 'dos', ...Object.values(limites)),
+    e(
+      'p',
+      's',
+      'El alquiler, los seguros y las suscripciones los añades después en Fijos. Todo se puede cambiar.',
+    ),
+    er,
+    y,
+  );
+  f.onsubmit = (x) => {
+    x.preventDefault();
+    y.disabled = true;
+    er.textContent = '';
+    const cifras = {
+      nomina: nomina.i.value,
+      saldo: saldo.i.value,
+      minimo: minimo.i.value,
+      ahorro: ahorro.i.value,
+      traspaso: traspaso.i.value,
+      limites: Object.fromEntries(Object.entries(limites).map(([k, c]) => [k, c.i.value])),
+    };
+    pide(
+      'configurar',
+      [codigo.i.value, cifras],
+      () => scrollTo(0, 0),
+      (t) => {
+        y.disabled = false;
+        er.textContent = t;
+      },
+    );
+  };
+  $('vi').append(
+    e(
+      'div',
+      'ent alta',
+      e('h1', '', 'Configura tu cuenta'),
+      e('p', 's', 'Solo la primera vez. Tus datos son tuyos: nadie más los ve en la app.'),
+      f,
+      bot('enl', () => API.salir().then(() => entrar()), 'Cerrar sesión'),
+    ),
+  );
+  scrollTo(0, 0);
+}
+function invitar() {
+  API.invitar().then(
+    (codigo) =>
+      abre(
+        'Invitar a alguien',
+        [
+          e('p', 's', 'Envíale las dos cosas. El código sirve para una sola persona y caduca en 7 días.'),
+          copia('Dirección', location.origin + location.pathname),
+          copia('Código', codigo),
+        ],
+        'Hecho',
+        () => $('di').close(),
+        e('span'),
+      ),
+    (z) => ($('av').textContent = z.message + '. Inténtalo otra vez.'),
+  );
 }
 function fMov(g) {
   var i = campoImporte('Importe', g.importe, 'movimientos'),

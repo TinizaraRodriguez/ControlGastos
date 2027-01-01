@@ -1,16 +1,24 @@
 import http from 'http';
 import fs from 'fs';
 import path from 'path';
-import { nueva, U } from './db.test.mjs';
+import { nueva, sembrar, U } from './db.test.mjs';
 const real = process.argv.includes('--real');
 const db = real ? null : await nueva();
-let contrasena = 'prueba123';
-const jwt = () =>
-  [
-    '{"alg":"HS256"}',
-    JSON.stringify({ sub: U, role: 'authenticated', exp: (Date.now() / 1e3 + 3600) | 0 }),
-    'x',
-  ]
+if (db) await sembrar(db);
+const cuentas = { 'demo@demo.es': { id: U, clave: 'prueba123' } };
+const quien = (q) => {
+  const [, cuerpo, firma] = (q.headers.authorization || '').split('.');
+  return firma && JSON.parse(Buffer.from(cuerpo, 'base64url')).sub;
+};
+const sesion = (email) => ({
+  access_token: jwt(cuentas[email].id),
+  token_type: 'bearer',
+  expires_in: 3600,
+  refresh_token: 'r',
+  user: { id: cuentas[email].id, aud: 'authenticated', email },
+});
+const jwt = (sub) =>
+  ['{"alg":"HS256"}', JSON.stringify({ sub, role: 'authenticated', exp: (Date.now() / 1e3 + 3600) | 0 }), 'x']
     .map((x) => Buffer.from(x).toString('base64url'))
     .join('.');
 const T = {
@@ -28,51 +36,41 @@ http
       r.setHeader('content-type', 'application/json');
       if (!real && u.pathname.startsWith('/auth/v1/token')) {
         const p = JSON.parse(b);
-        if (p.password !== contrasena) {
+        if (cuentas[p.email]?.clave !== p.password) {
           r.statusCode = 400;
           return r.end('{"code":400,"error_code":"invalid_credentials","msg":"Invalid login credentials"}');
         }
-        return r.end(
-          JSON.stringify({
-            access_token: jwt(),
-            token_type: 'bearer',
-            expires_in: 3600,
-            refresh_token: 'r',
-            user: { id: U, aud: 'authenticated', email: p.email },
-          }),
-        );
+        return r.end(JSON.stringify(sesion(p.email)));
       }
       if (!real && u.pathname === '/auth/v1/signup') {
         const p = JSON.parse(b);
-        const nuevo = p.email !== 'demo@demo.es';
-        if (nuevo) contrasena = p.password;
-        return r.end(
-          JSON.stringify({
-            id: U,
-            aud: 'authenticated',
-            email: p.email,
-            identities: nuevo ? [{ id: U }] : [],
-          }),
-        );
+        if (cuentas[p.email]) {
+          r.statusCode = 422;
+          return r.end('{"code":422,"error_code":"user_already_exists","msg":"User already registered"}');
+        }
+        cuentas[p.email] = { id: crypto.randomUUID(), clave: p.password };
+        await db.query('insert into auth.users values ($1,$2,now())', [cuentas[p.email].id, p.email]);
+        return r.end(JSON.stringify(sesion(p.email)));
       }
       if (!real && u.pathname === '/auth/v1/user') {
-        if (q.method === 'PUT') contrasena = JSON.parse(b).password;
-        return r.end(JSON.stringify({ id: U, aud: 'authenticated', email: 'demo@demo.es' }));
+        const [email, c] = Object.entries(cuentas).find(([, c]) => c.id === quien(q));
+        if (q.method === 'PUT') c.clave = JSON.parse(b).password;
+        return r.end(JSON.stringify({ id: c.id, aud: 'authenticated', email }));
       }
       if (!real && u.pathname === '/auth/v1/recover')
         console.log(
-          `Enlace para cambiar la contraseña: http://127.0.0.1:8200/#access_token=${jwt()}&refresh_token=r&expires_in=3600&token_type=bearer&type=recovery`,
+          `Enlace para cambiar la contraseña: http://127.0.0.1:8200/#access_token=${jwt(cuentas[JSON.parse(b).email]?.id)}&refresh_token=r&expires_in=3600&token_type=bearer&type=recovery`,
         );
       if (u.pathname.startsWith('/auth/')) return r.end('{}');
       if (u.pathname.startsWith('/rest/v1/rpc/')) {
         const f = u.pathname.split('/').pop(),
           a = JSON.parse(b || '{}'),
           k = Object.keys(a),
-          au = (q.headers.authorization || '').split('.').length === 3;
+          uid = quien(q);
         try {
           const x = await db.como(
-            au ? 'authenticated' : 'anon',
-            au ? U : '',
+            uid ? 'authenticated' : 'anon',
+            uid || '',
             `select public.${f}(${k.map((n, i) => n + '=>$' + (i + 1)).join(',')}) x`,
             k.map((n) => a[n]),
           );

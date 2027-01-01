@@ -44,8 +44,17 @@ var API = (function () {
     const [anio, mesActual] = esteMes.split('-').map(Number);
     const clave = (a, m) => a + '-' + String(m).padStart(2, '0');
     const nominas = d.nominas || {};
-    const traspaso = (k) =>
-      nominas[k] ? Number(nominas[k].traspaso) : Number(d.traspasos[Number(k.slice(5))] || 0);
+    // Ciclo abierto: el de la última nómina cobrada. Lo ya apuntado manda; si no hay nada y la nómina está, falta por pasar.
+    const previsto = (k) => Number(d.traspasos[Number(k.slice(5))] || 0);
+    const abierto = nominas[esteMes]
+      ? esteMes
+      : mesActual === 1
+        ? clave(anio - 1, 12)
+        : clave(anio, mesActual - 1);
+    const delCiclo = (d.ahorros || []).filter((x) => x.mes === abierto);
+    const pasado = delCiclo.reduce((t, x) => t + Number(x.importe), 0);
+    const porAhorrar = !delCiclo.length && nominas[abierto] ? previsto(abierto) : 0;
+    const traspaso = (k) => (k === abierto ? pasado + porAhorrar : previsto(k));
     const limites = CATS.reduce((t, c) => t + Number(d.limites[c] || 0), 0);
 
     const gastado = {};
@@ -60,13 +69,12 @@ var API = (function () {
       else demas -= queda;
     });
     const ahora = d.saldo ? Number(d.saldo.ahora) : Number(aj['Saldo inicial cuenta nómina'] || 0);
-    const fin = r2(ahora - porPagar - porGastar);
+    const fin = r2(ahora - porPagar - porGastar - porAhorrar);
 
-    // Ahorro: lo que había más cada traspaso. Los de meses pasados cuentan como hechos; el de este, solo si se ha apuntado.
-    let ahorrado = Number(aj['Saldo inicial cuenta ahorro'] || 0);
-    let [a, n] = (d.ahorro_desde || '2026-12').split('-').map(Number);
-    for (; clave(a, n) < esteMes; n === 12 ? (a++, (n = 1)) : n++) ahorrado += traspaso(clave(a, n));
-    if (nominas[esteMes]) ahorrado += traspaso(esteMes);
+    const ahorrado = (d.ahorros || []).reduce(
+      (t, x) => t + Number(x.importe),
+      Number(aj['Saldo inicial cuenta ahorro'] || 0),
+    );
 
     // Meses que quedan. La cuenta se mira justo antes de cobrar; si la nómina de este mes ya está dentro, se aparta.
     const neto = (k) =>
@@ -74,7 +82,7 @@ var API = (function () {
     const cobrada = nominas[esteMes];
     const meses = [];
     let nom = cobrada ? fin - neto(esteMes) : fin;
-    let ahorro = ahorrado;
+    let ahorro = ahorrado + porAhorrar;
     for (let m = mesActual + 1; m <= 12; m++) {
       const cobros = d.cobros.filter((c) => activo(c) && (c.mes == null || c.mes === m));
       nom += neto(clave(anio, m - 1)) - cobros.reduce((t, c) => t + Number(c.importe), 0) - limites;
@@ -92,6 +100,13 @@ var API = (function () {
       ahorrado: r2(ahorrado),
       ahorro: r2(ahorro),
       meses,
+      ciclo: {
+        mes: abierto,
+        pasado: r2(pasado),
+        previsto: previsto(abierto),
+        hay: delCiclo.length > 0,
+        cobrada: !!nominas[abierto],
+      },
       justo: meses.reduce((x, y) => (!x || y.cuenta < x.cuenta ? y : x), null),
       minimo: Number(aj['Mínimo en cuenta nómina'] || 0),
       mes: {
@@ -99,11 +114,41 @@ var API = (function () {
         porPagar,
         porGastar: r2(porGastar),
         fin,
-        tope: r2(ahora - porPagar),
+        tope: r2(ahora - porPagar - porAhorrar),
+        porAhorrar: r2(porAhorrar),
         demas: r2(demas),
         cobrada: !!cobrada,
       },
     };
+  }
+  // Todo lo que entra y sale de la cuenta en un mes, lo más nuevo primero.
+  function movimientos(d, gastos, mes) {
+    const otros = [
+      ...(d.ahorros || []).map((x) => ({
+        tipo: 'ahorro',
+        id: x.id,
+        fecha: x.fecha,
+        importe: Number(x.importe),
+        mes: x.mes,
+      })),
+      ...Object.entries(d.nominas || {}).map(([k, n]) => ({
+        tipo: 'nomina',
+        id: k,
+        fecha: n.fecha,
+        importe: Number(n.importe),
+        mes: k,
+      })),
+      ...(d.pagos || [])
+        .filter((p) => p.fecha)
+        .map((p) => ({
+          tipo: 'cobro',
+          id: p.cobro,
+          fecha: p.fecha,
+          importe: Number(p.importe),
+          concepto: p.concepto,
+        })),
+    ].map((x) => ({ ...x, t: new Date(x.fecha).getTime(), fecha: dia(new Date(x.fecha)) }));
+    return [...gastos, ...otros.filter((x) => x.fecha.slice(0, 7) === mes)].sort((x, y) => y.t - x.t);
   }
   function monta(d, mes, hoy) {
     const pagados = new Set((d.pagos || []).map((p) => p.cobro + '|' + p.mes));
@@ -125,6 +170,8 @@ var API = (function () {
       ga[g.categoria] = (ga[g.categoria] || 0) + n;
       return {
         id: g.id,
+        tipo: 'gasto',
+        t: f.getTime(),
         fecha: dia(f),
         hora: g.origen === 'Apple Pay' ? hora(f) : '',
         importe: n,
@@ -138,7 +185,16 @@ var API = (function () {
       hoy: hoy,
       categorias: CATS.concat('No contar'),
       gastos: l,
+      movimientos: movimientos(d, l, mes),
+      ahorros: (d.ahorros || []).map((x) => ({
+        tipo: 'ahorro',
+        id: x.id,
+        importe: Number(x.importe),
+        mes: x.mes,
+        fecha: dia(new Date(x.fecha)),
+      })),
       token: d.token,
+      admin: d.admin,
       nominas: d.nominas || {},
       traspasos: d.traspasos,
       proximos: proximos(d.cobros, pagados, hoy),
@@ -212,17 +268,10 @@ var API = (function () {
   function datos(mes) {
     var hoy = dia(new Date());
     mes = mes || hoy.slice(0, 7);
-    return rpc('datos', { p_mes: mes })
-      .then(function (d) {
-        return d.token
-          ? d
-          : rpc('iniciar').then(function () {
-              return rpc('datos', { p_mes: mes });
-            });
-      })
-      .then(function (d) {
-        return monta(d, mes, hoy);
-      });
+    return rpc('datos', { p_mes: mes }).then(function (d) {
+      // Sin llave, la cuenta aún no se ha configurado: la app pide las cifras.
+      return d.token ? monta(d, mes, hoy) : { nuevo: true, conCodigo: d.necesita_codigo };
+    });
   }
   function luego(p, mes) {
     return p.then(function () {
@@ -314,11 +363,18 @@ var API = (function () {
         }),
         mes,
       ),
+    configurar: (codigo, cifras) => luego(rpc('configurar', { p_codigo: codigo, p: cifras }), ''),
+    invitar: () => rpc('invitar'),
     borrarCobro: (id, mes) => luego(rpc('borrar_cobro', { p_id: id }), mes),
     marcar: (id, mesCobro, pagado, incluido, mes) =>
       luego(rpc('marcar', { p_cobro: id, p_mes: mesCobro, p_pagado: pagado, p_incluido: incluido }), mes),
-    cobrar: (mesNomina, nomina, traspaso, mes) =>
-      luego(rpc('cobrar', { p_mes: mesNomina, p_nomina: nomina, p_traspaso: traspaso }), mes),
+    cobrar: (mesNomina, nomina, mes) => luego(rpc('cobrar', { p_mes: mesNomina, p_nomina: nomina }), mes),
+    guardarAhorro: (mesNomina, importe, saca, incluido, mes) =>
+      luego(
+        rpc('guardar_ahorro', { p_mes: mesNomina, p_importe: importe, p_saca: saca, p_incluido: incluido }),
+        mes,
+      ),
+    borrarAhorro: (id, mes) => luego(rpc('borrar_ahorro', { p_id: id }), mes),
     descobrar: (mesNomina, mes) => luego(rpc('descobrar', { p_mes: mesNomina }), mes),
     nuevoCodigo: function (mes) {
       return luego(rpc('nuevo_codigo'), mes);

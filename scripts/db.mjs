@@ -1,4 +1,4 @@
-// Ejecuta supabase/privado.sql en tu proyecto. Todo o nada: si algo falla, la base de datos se queda como estaba.
+// Ejecuta supabase/esquema.sql en tu proyecto. Todo o nada: si algo falla, la base de datos se queda como estaba.
 import fs from 'fs';
 
 const raiz = new URL('../', import.meta.url);
@@ -22,9 +22,9 @@ if (!ref) salir('No encuentro la dirección de Supabase en config.js.');
 
 let sql;
 try {
-  sql = fs.readFileSync(new URL('supabase/privado.sql', raiz), 'utf8');
+  sql = fs.readFileSync(new URL('supabase/esquema.sql', raiz), 'utf8');
 } catch {
-  salir('No encuentro supabase/privado.sql.');
+  salir('No encuentro supabase/esquema.sql.');
 }
 
 const api = process.env.SUPABASE_API || 'https://api.supabase.com';

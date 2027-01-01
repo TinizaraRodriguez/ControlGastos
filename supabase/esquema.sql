@@ -1,4 +1,5 @@
 -- Mis gastos: pega todo esto en Supabase > SQL Editor y pulsa Run. Se puede ejecutar más de una vez.
+-- Es el mismo para todos: cada persona escribe sus cifras en la app la primera vez que entra.
 
 create table if not exists public.gastos (
   id uuid primary key default gen_random_uuid(),
@@ -44,6 +45,11 @@ create table if not exists public.reglas (
 create table if not exists public.llaves (
   user_id uuid primary key default auth.uid() references auth.users on delete cascade,
   token text not null unique);
+-- La primera cuenta administra la app: puede invitar a otras.
+alter table public.llaves add column if not exists admin boolean not null default false;
+update public.llaves set admin = true where (select count(*) from public.llaves) = 1;
+create table if not exists public.invitaciones (codigo text primary key, caduca timestamptz not null default now() + interval '7 days');
+alter table public.invitaciones enable row level security;
 
 -- Cobros fijos ya pagados. `fecha` decide si se resta: solo cuenta lo posterior al último saldo escrito.
 create table if not exists public.pagos (
@@ -59,16 +65,39 @@ create table if not exists public.nominas (
   importe numeric(10,2) not null, traspaso numeric(10,2) not null,
   fecha timestamptz not null default now(), primary key (user_id, mes));
 
+-- Dinero que pasa a la cuenta de ahorro (o que vuelve, en negativo). `mes` es el de la nómina de la que sale.
+create table if not exists public.ahorros (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null default auth.uid() references auth.users on delete cascade,
+  fecha timestamptz not null default now(),
+  mes text not null check (mes ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'),
+  importe numeric(10,2) not null check (importe <> 0));
+-- Antes el traspaso se guardaba dentro de la nómina: se saca a su propia tabla, con la misma fecha.
+insert into public.ahorros (user_id, fecha, mes, importe) select user_id, fecha, mes, traspaso from public.nominas where traspaso <> 0;
+update public.nominas set traspaso = 0 where traspaso <> 0;
+
+-- Solo quien ha configurado su cuenta, y para eso hace falta invitación, puede guardar datos.
+create or replace function public.es_miembro() returns boolean language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.llaves where user_id = auth.uid()) $$;
+create or replace function public.hay_usuarios() returns boolean language sql stable security definer set search_path = '' as $$
+  select exists (select 1 from public.llaves) $$;
+
 -- Cada usuario solo ve y cambia lo suyo.
 do $$ declare t text; begin
-  foreach t in array array['gastos','limites','cobros','traspasos','ajustes','reglas','llaves','pagos','nominas'] loop
+  foreach t in array array['gastos','limites','cobros','traspasos','ajustes','reglas','pagos','nominas','ahorros'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('drop policy if exists solo_lo_mio on public.%I', t);
-    execute format('create policy solo_lo_mio on public.%I for all to authenticated using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id)', t);
+    execute format('create policy solo_lo_mio on public.%I for all to authenticated using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id and (select public.es_miembro()))', t);
     execute format('revoke all on public.%I from anon', t);
     execute format('grant select, insert, update, delete on public.%I to authenticated', t);
   end loop;
 end $$;
+-- La llave solo se lee. Se crea y se cambia con funciones, para que nadie pueda darse acceso.
+alter table public.llaves enable row level security;
+drop policy if exists solo_lo_mio on public.llaves;
+create policy solo_lo_mio on public.llaves for select to authenticated using ((select auth.uid()) = user_id);
+revoke all on public.llaves, public.invitaciones from anon, authenticated;
+grant select on public.llaves to authenticated;
 
 create or replace function public.normal(t text) returns text language sql immutable set search_path = '' as $$
   select ' ' || trim(regexp_replace(translate(lower(coalesce(t,'')), 'áéíóúüñàèìòùç', 'aeiouunaeiouc'), '[^a-z0-9]+', ' ', 'g')) || ' ' $$;
@@ -98,31 +127,40 @@ create or replace function public.primer_habil(m date) returns date language sql
 create or replace function public.euros(n numeric) returns text language sql immutable set search_path = '' as $$
   select replace(trim(to_char(n, '9999990.00')), '.', ',') || ' €' $$;
 
--- Quién puede usar la app. Aquí, cualquiera; en privado.sql, solo tu correo.
-create or replace function public.permitido(u uuid) returns boolean language sql stable security definer set search_path = '' as $$
-  select true $$;
+drop function if exists public.iniciar();
+drop function if exists public.permitido(uuid);
 
--- Rellena el presupuesto la primera vez que entras. Solo admite un usuario.
-create or replace function public.iniciar() returns void language plpgsql security definer set search_path = '' as $$
-declare u uuid := auth.uid();
+-- Crea un código para invitar a otra persona. Vale para una sola cuenta y caduca a los 7 días.
+create or replace function public.invitar() returns text language plpgsql security definer set search_path = '' as $$
+declare c text := upper(left(replace(gen_random_uuid()::text, '-', ''), 12));
+begin
+  if not exists (select 1 from public.llaves where user_id = auth.uid() and admin) then raise exception 'Solo puede invitar quien administra la app'; end if;
+  delete from public.invitaciones;
+  insert into public.invitaciones (codigo) values (c);
+  return left(c, 4) || '-' || substr(c, 5, 4) || '-' || right(c, 4);
+end $$;
+
+-- Primera vez que entra una persona: guarda sus cifras. La primera cuenta no necesita código.
+create or replace function public.configurar(p_codigo text, p jsonb) returns void language plpgsql security definer set search_path = '' as $$
+declare u uuid := auth.uid(); saldo numeric := public.a_importe(p->>'saldo'); cat text; primera boolean;
 begin
   if u is null then raise exception 'Inicia sesión'; end if;
-  if not public.permitido(u) then raise exception 'Esta cuenta no tiene acceso'; end if;
+  lock table public.llaves in share row exclusive mode;
   if exists (select 1 from public.llaves where user_id = u) then return; end if;
-  if exists (select 1 from public.llaves) then raise exception 'Esta app ya tiene dueña'; end if;
-  insert into public.llaves values (u, replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', ''));
-  -- Cifras de ejemplo. Las tuyas están en supabase/privado.sql, que no se sube a GitHub.
-  insert into public.limites values (u,'Comida',120),(u,'Gasolina',60),(u,'Luz',40),(u,'Personal',260);
-  insert into public.cobros (user_id, concepto, importe, mes, dia) values (u,'Alquiler',500,null,1),(u,'Suscripción',10,null,4),(u,'Seguro',600,3,null),(u,'Garaje',80,null,null);
-  update public.cobros set creado = '-infinity' where user_id = u;
-  insert into public.traspasos select u, m, 200 from generate_series(1,12) m;
-  insert into public.ajustes (user_id, clave, valor) values (u,'Nómina neta',1500),(u,'Saldo inicial cuenta nómina',500),
-    (u,'Saldo inicial cuenta ahorro',0),(u,'Mínimo en cuenta nómina',300);
-  insert into public.ajustes (user_id, clave, valor)
-    select u, 'Saldo en el banco', valor from public.ajustes where user_id = u and clave = 'Saldo inicial cuenta nómina';
-  insert into public.pagos (user_id, cobro_id, mes, importe, fecha)
-    select u, id, to_char(now() at time zone 'Atlantic/Canary', 'YYYY-MM'), importe, now() - interval '1 second' from public.cobros
-    where user_id = u and dia is null and (mes is null or mes = extract(month from now() at time zone 'Atlantic/Canary'));
+  if public.a_importe(p->>'nomina') <= 0 then raise exception 'Pon lo que cobras al mes'; end if;
+  if coalesce(p->>'saldo','') !~ '[0-9]' then raise exception 'Pon lo que tienes ahora en el banco'; end if;
+  primera := not exists (select 1 from public.llaves);
+  if not primera then
+    delete from public.invitaciones where codigo = upper(regexp_replace(coalesce(p_codigo,''), '[^0-9A-Za-z]', '', 'g')) and caduca > now();
+    if not found then raise exception 'El código de invitación no es válido o ha caducado'; end if;
+  end if;
+  insert into public.llaves (user_id, token, admin) values (u, replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', ''), primera);
+  foreach cat in array array['Comida','Gasolina','Luz','Personal'] loop
+    insert into public.limites (user_id, categoria, importe) values (u, cat, public.a_importe(p->'limites'->>cat));
+  end loop;
+  insert into public.traspasos (user_id, mes, importe) select u, m, public.a_importe(p->>'traspaso') from generate_series(1,12) m;
+  insert into public.ajustes (user_id, clave, valor) values (u,'Nómina neta',public.a_importe(p->>'nomina')),(u,'Saldo inicial cuenta nómina',saldo),
+    (u,'Saldo inicial cuenta ahorro',public.a_importe(p->>'ahorro')),(u,'Mínimo en cuenta nómina',public.a_importe(p->>'minimo')),(u,'Saldo en el banco',saldo);
   insert into public.reglas (user_id, texto, categoria)
     select u, x, c from (values
       ('Comida','mercadona,hiperdino,superdino,spar,lidl,aldi,carrefour,alcampo,hipercor,supermercado'),
@@ -130,18 +168,6 @@ begin
       ('Personal','zara,bershka,stradivarius,pull bear,primark,h m,mango,lefties,cinesa,yelmo,mcdonald s,mcdonalds,burger king,starbucks')
     ) v(c, l), unnest(string_to_array(l, ',')) x;
 end $$;
-
--- Para quien ya usaba la app antes de que existiera el saldo del banco.
-insert into public.ajustes (user_id, clave, valor)
-  select user_id, 'Saldo en el banco', valor from public.ajustes where clave = 'Saldo inicial cuenta nómina'
-  on conflict do nothing;
-
--- Lo que no tiene día fijo se da por pagado en el mes en que se escribió el primer saldo.
-insert into public.pagos (user_id, cobro_id, mes, importe, fecha)
-  select c.user_id, c.id, to_char(a.cambiado at time zone 'Atlantic/Canary', 'YYYY-MM'), c.importe, a.cambiado - interval '1 second'
-  from public.cobros c join public.ajustes a on a.user_id = c.user_id and a.clave = 'Saldo en el banco'
-  where c.dia is null and (c.mes is null or c.mes = extract(month from a.cambiado at time zone 'Atlantic/Canary'))
-    and not exists (select 1 from public.pagos);
 
 -- Todo lo que necesita la app para un mes. Con la seguridad de quien llama.
 create or replace function public.datos(p_mes text) returns jsonb language sql volatile set search_path = '' as $$
@@ -168,10 +194,15 @@ create or replace function public.datos(p_mes text) returns jsonb language sql v
     'saldo', (select jsonb_build_object('desde', a.cambiado, 'ahora', a.valor
         - coalesce((select sum(g.importe) from public.gastos g where g.fecha > a.cambiado), 0)
         - coalesce((select sum(p.importe) from public.pagos p where p.pagado and p.fecha > a.cambiado), 0)
-        + coalesce((select sum(n.importe - n.traspaso) from public.nominas n where n.fecha > a.cambiado), 0))
+        + coalesce((select sum(n.importe) from public.nominas n where n.fecha > a.cambiado), 0)
+        - coalesce((select sum(h.importe) from public.ahorros h where h.fecha > a.cambiado), 0))
       from public.ajustes a where a.clave = 'Saldo en el banco'),
-    'pagos', coalesce((select jsonb_agg(jsonb_build_object('cobro', p.cobro_id, 'mes', p.mes)) from public.pagos p where p.pagado), '[]'),
-    'nominas', coalesce((select jsonb_object_agg(n.mes, to_jsonb(n) - 'user_id' - 'mes') from public.nominas n), '{}'),
+    'pagos', coalesce((select jsonb_agg(jsonb_build_object('cobro', p.cobro_id, 'mes', p.mes, 'importe', p.importe, 'fecha', p.fecha,
+      'concepto', (select c.concepto from public.cobros c where c.id = p.cobro_id))) from public.pagos p where p.pagado), '[]'),
+    'nominas', coalesce((select jsonb_object_agg(n.mes, to_jsonb(n) - 'user_id' - 'mes' - 'traspaso') from public.nominas n), '{}'),
+    'ahorros', coalesce((select jsonb_agg(to_jsonb(h) - 'user_id' order by h.fecha desc) from public.ahorros h), '[]'),
+    'admin', coalesce((select admin from public.llaves), false),
+    'necesita_codigo', public.hay_usuarios(),
     'token', (select token from public.llaves)) $$;
 
 create or replace function public.anadir(p_importe text, p_categoria text, p_comercio text, p_fecha timestamptz) returns void
@@ -256,23 +287,33 @@ begin
     on conflict (user_id, cobro_id, mes) do update set importe = excluded.importe, fecha = excluded.fecha, pagado = excluded.pagado;
 end $$;
 
--- Apunta la nómina de un mes y lo que se pasa a ahorro. Vacío = lo previsto.
-create or replace function public.cobrar(p_mes text, p_nomina text, p_traspaso text) returns void language plpgsql set search_path = '' as $$
-declare n numeric; t numeric;
+-- Apunta la nómina de un mes. Vacío = la de siempre.
+drop function if exists public.cobrar(text, text, text);
+create or replace function public.cobrar(p_mes text, p_nomina text) returns void language plpgsql set search_path = '' as $$
+declare n numeric;
 begin
   if coalesce(p_nomina,'') ~ '[0-9]' then n := public.a_importe(p_nomina);
   else select valor into n from public.ajustes where clave = 'Nómina neta'; end if;
-  if coalesce(p_traspaso,'') ~ '[0-9]' then t := public.a_importe(p_traspaso);
-  else select importe into t from public.traspasos where mes = right(p_mes, 2)::int; end if;
   if coalesce(n, 0) <= 0 then raise exception 'Pon el importe de la nómina'; end if;
-  insert into public.nominas (mes, importe, traspaso) values (p_mes, n, coalesce(t, 0));
+  insert into public.nominas (mes, importe, traspaso) values (p_mes, n, 0);
 exception when unique_violation then raise exception 'Esa nómina ya está apuntada';
 end $$;
+
+-- Apunta dinero que pasa a ahorro o que se saca. p_incluido: el saldo escrito ya lo tenía en cuenta.
+create or replace function public.guardar_ahorro(p_mes text, p_importe text, p_saca boolean, p_incluido boolean) returns void
+language plpgsql set search_path = '' as $$
+declare n numeric := public.a_importe(p_importe); f timestamptz := now();
+begin
+  if n <= 0 then raise exception 'Pon un importe mayor que 0'; end if;
+  if p_incluido then select cambiado - interval '1 second' into f from public.ajustes where clave = 'Saldo en el banco'; end if;
+  insert into public.ahorros (mes, importe, fecha) values (p_mes, case when p_saca then -n else n end, coalesce(f, now()));
+end $$;
+create or replace function public.borrar_ahorro(p_id uuid) returns void language sql set search_path = '' as $$ delete from public.ahorros where id = p_id $$;
 
 create or replace function public.descobrar(p_mes text) returns void language sql set search_path = '' as $$ delete from public.nominas where mes = p_mes $$;
 
 -- Cambia el código secreto si alguna vez se te escapa.
-create or replace function public.nuevo_codigo() returns void language sql set search_path = '' as $$
+create or replace function public.nuevo_codigo() returns void language sql security definer set search_path = '' as $$
   update public.llaves set token = replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '') where user_id = auth.uid() $$;
 
 -- Aquí llega cada pago de Apple Pay desde Atajos. Solo funciona con tu código secreto y solo puede añadir.
@@ -316,9 +357,11 @@ end $$;
 
 -- Permisos: sin iniciar sesión solo se puede apuntar un pago o exportar, y siempre con el código.
 revoke execute on all functions in schema public from public, anon;
-grant execute on function public.normal(text), public.a_importe(text), public.euros(numeric), public.iniciar(), public.datos(text),
+grant execute on function public.normal(text), public.a_importe(text), public.euros(numeric), public.datos(text), public.es_miembro(), public.hay_usuarios(),
+  public.invitar(), public.configurar(text,jsonb),
   public.anadir(text,text,text,timestamptz), public.cambiar(uuid,text,text,boolean), public.borrar(uuid),
   public.poner(text,text,text), public.nuevo_codigo(), public.guardar_cobro(bigint,text,text,int,text,text,boolean), public.borrar_cobro(bigint), public.primer_habil(date), public.marcar(bigint,text,boolean,boolean),
-  public.cobrar(text,text,text), public.descobrar(text) to authenticated;
+  public.cobrar(text,text), public.descobrar(text),
+  public.guardar_ahorro(text,text,boolean,boolean), public.borrar_ahorro(uuid) to authenticated;
 grant execute on function public.apuntar_pago(text,text,text), public.exportar(text) to anon, authenticated;
 notify pgrst, 'reload schema';

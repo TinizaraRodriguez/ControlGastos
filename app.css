@@ -612,6 +612,16 @@ dialog form .dos {
   margin: -12px -6px -8px 0;
 }
 
+.alta {
+  margin-top: 24px;
+}
+.alta h2 {
+  margin: 10px 0 -4px;
+}
+.invita {
+  margin-top: 10px;
+}
+
 .fin {
   margin-bottom: 12px;
   border-radius: 18px;
@@ -665,4 +675,14 @@ dialog form .dos {
 }
 .tabla .poco {
   color: var(--r);
+}
+
+.entra {
+  color: var(--c0);
+}
+.nota {
+  margin: 10px 2px 4px;
+}
+.big > .bt {
+  margin-top: 14px;
 }

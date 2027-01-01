@@ -19,6 +19,21 @@ insert into auth.users values('11111111-1111-1111-1111-111111111111','demo@demo.
 }
 export const U = '11111111-1111-1111-1111-111111111111',
   V = '22222222-2222-2222-2222-222222222222';
+// Datos de ejemplo de la cuenta de prueba.
+export const EJEMPLO = {
+  nomina: '1500',
+  saldo: '500',
+  minimo: '300',
+  ahorro: '0',
+  traspaso: '200',
+  limites: { Comida: '120', Gasolina: '60', Luz: '40', Personal: '260' },
+};
+export async function sembrar(db) {
+  await db.como('authenticated', U, 'select configurar($1,$2)', ['', EJEMPLO]);
+  await db.exec(`insert into cobros (user_id, concepto, importe, mes, dia, creado) values
+    ('${U}','Alquiler',500,null,1,'-infinity'),('${U}','Suscripción',10,null,4,'-infinity'),('${U}','Seguro',600,3,null,'-infinity'),('${U}','Garaje',80,null,null,'-infinity');
+  insert into pagos (user_id, cobro_id, mes, importe, fecha) select user_id, id, to_char(now(),'YYYY-MM'), importe, now() - interval '1 minute' from cobros where concepto = 'Garaje';`);
+}
 if (process.argv[1].endsWith('db.test.mjs')) {
   const db = await nueva();
   for (const [i, o] of [
@@ -34,8 +49,8 @@ if (process.argv[1].endsWith('db.test.mjs')) {
     ['5,', 5],
   ])
     a.equal(+(await db.query('select public.a_importe($1) x', [i])).rows[0].x, o, i);
-  await db.como('authenticated', U, 'select iniciar()');
-  await db.como('authenticated', U, 'select iniciar()');
+  await sembrar(db);
+  await db.como('authenticated', U, 'select configurar($1,$2)', ['', { ...EJEMPLO, nomina: '9' }]); // repetir no cambia nada
   const d = async (u = U, m) =>
     (await db.como('authenticated', u, 'select datos($1) d', [m || new Date().toISOString().slice(0, 7)]))[0]
       .d;
@@ -64,7 +79,7 @@ if (process.argv[1].endsWith('db.test.mjs')) {
   a.equal(r.cobros[2].importe, 800);
   a.equal(r.gastos.length, 5);
   const no = async (p) => a.rejects(p);
-  await no(db.como('authenticated', V, 'select iniciar()'));
+  await no(db.como('authenticated', V, 'select configurar($1,$2)', ['', EJEMPLO]));
   const o = await d(V);
   a.equal(o.gastos.length, 0);
   a.equal(o.token, null);
@@ -103,9 +118,22 @@ if (process.argv[1].endsWith('db.test.mjs')) {
     a.equal(await saldo(), 1000);
     await yo('select marcar($1,$2,true,true)', [ids[0], mes]);
     a.equal(await saldo(), 1000);
-    await yo("select cobrar($1,'1.600,50','')", [mes]);
+    await yo("select cobrar($1,'1.600,50')", [mes]);
+    a.equal(await saldo(), 2600.5);
+    await no(yo("select cobrar($1,'')", [mes]));
+    // el ahorro va aparte: resta al pasarlo, suma al sacarlo y no cuenta dos veces si el saldo ya lo incluía
+    const aho = (i, saca, ya) => yo('select guardar_ahorro($1,$2,$3,$4)', [mes, i, saca, ya]);
+    await aho('200', false, false);
     a.equal(await saldo(), 2400.5);
-    await no(yo("select cobrar($1,'','')", [mes]));
+    await aho('50', true, false);
+    a.equal(await saldo(), 2450.5);
+    await aho('100', false, true);
+    a.equal(await saldo(), 2450.5);
+    await no(aho('0', false, false));
+    a.equal((await d()).ahorros.length, 3);
+    a.equal((await db.como('authenticated', V, 'select * from ahorros')).length, 0);
+    for (const x of (await d()).ahorros) await yo('select borrar_ahorro($1)', [x.id]);
+    a.equal(await saldo(), 2600.5);
     await yo('select descobrar($1)', [mes]);
     a.equal(await saldo(), 1000);
     // saldo escrito el 20 de enero de hace un año: el día 31 cuenta desde enero y se ajusta a febrero
@@ -184,8 +212,56 @@ if (process.argv[1].endsWith('db.test.mjs')) {
     ])
       await no(crea(...malo));
     await no(db.como('authenticated', V, "select guardar_cobro($1,'x','1',null,'','',true)", [n.id]));
-    await no(db.como('anon', '', "select cobrar('2027-01','1','1')"));
+    await no(db.como('anon', '', "select cobrar('2027-01','1')"));
     a.equal((await db.como('authenticated', V, 'select * from pagos')).length, 0);
+  }
+  {
+    // varias personas: sin invitación no se guarda nada ni se puede entrar por otro lado
+    const yo = (q, p) => db.como('authenticated', U, q, p);
+    const ella = (q, p) => db.como('authenticated', V, q, p);
+    await no(ella("insert into gastos (importe, categoria) values (1,'Luz')"));
+    await no(ella("insert into llaves (token, admin) values ('x', true)"));
+    await no(ella('select * from invitaciones'));
+    await no(ella('select invitar()'));
+    await no(yo('update llaves set admin = false'));
+    const codigo = (await yo('select invitar() c'))[0].c;
+    a.match(codigo, /^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/);
+    await no(ella('select configurar($1,$2)', ['AAAA-BBBB-CCCC', EJEMPLO]));
+    await no(ella('select configurar($1,$2)', [codigo, { ...EJEMPLO, nomina: '' }]));
+    await db.query("update invitaciones set caduca = now() - interval '1 day'");
+    await no(ella('select configurar($1,$2)', [codigo, EJEMPLO]));
+    await db.query("update invitaciones set caduca = now() + interval '1 day'");
+    const mia = JSON.stringify(await d());
+    await ella('select configurar($1,$2)', [
+      codigo.toLowerCase().replaceAll('-', ' '),
+      { ...EJEMPLO, nomina: '1.900,50', saldo: '800', limites: { Comida: '200' } },
+    ]);
+    const x = await d(V);
+    a.deepEqual(
+      [
+        x.admin,
+        x.ajustes['Nómina neta'],
+        x.saldo.ahora,
+        x.limites.Comida,
+        x.limites.Luz,
+        x.cobros.length,
+        x.gastos.length,
+      ],
+      [false, 1900.5, 800, 200, 0, 0, 0],
+    );
+    a.equal(JSON.stringify(await d()), mia);
+    a.equal((await db.query('select count(*)::int n from invitaciones')).rows[0].n, 0);
+    await no(ella('select invitar()'));
+    // cada token apunta en su cuenta
+    a.match(await pay('30', 'Lidl', x.token), /Te quedan 170,00 € de 200,00 €/);
+    a.equal((await d(V)).gastos.length, 1);
+    a.equal(JSON.stringify(await d()), mia);
+    const suyo = (await d(V)).gastos[0].id;
+    await yo('select borrar($1)', [suyo]);
+    a.equal((await d(V)).gastos.length, 1);
+    await ella('select nuevo_codigo()');
+    a.notEqual((await d(V)).token, x.token);
+    a.equal(JSON.stringify(await d()), mia);
   }
   console.log('SQL OK');
 }

@@ -14,6 +14,7 @@ const base = {
   ajustes: { 'Nómina neta': 1500, 'Saldo inicial cuenta ahorro': 100, 'Mínimo en cuenta nómina': 300 },
   saldo: { ahora: 2000 },
   nominas: {},
+  ahorros: [{ mes: '2026-12', importe: 200 }],
   mensual: [],
 };
 // 2000 en el banco, 500 por cobrar y 400 por gastar
@@ -24,6 +25,7 @@ a.deepEqual(p.mes, {
   porGastar: 400,
   fin: 1100,
   tope: 1500,
+  porAhorrar: 0,
   demas: 0,
   cobrada: false,
 });
@@ -46,11 +48,25 @@ base.cobros[1].importe = 1900;
 p = API.prevision(base, '2027-02-01', 0);
 a.equal(p.mes.fin, 960);
 a.deepEqual([p.justo.cuenta, p.justo.m], [-540, 3]);
-base.nominas = { '2027-02': { importe: 1600, traspaso: 150 } };
+base.nominas = { '2027-02': { importe: 1600 } };
+base.ahorros = [
+  { mes: '2026-12', importe: 200 },
+  { mes: '2027-01', importe: 200 },
+  { mes: '2027-02', importe: 150 },
+];
 base.saldo.ahora = 2810;
 p = API.prevision(base, '2027-02-27', 0);
 a.ok(p.mes.cobrada);
 a.deepEqual([p.justo.cuenta, p.justo.m, p.ahorrado, p.ahorro], [-390, 3, 650, 2450]);
+// nómina cobrada sin traspaso: se reserva lo previsto y, al apuntarlo, no cambia el final de mes
+base.ahorros = [{ mes: '2026-12', importe: 200 }];
+p = API.prevision(base, '2027-02-27', 0);
+a.deepEqual([p.mes.porAhorrar, p.ciclo.mes, p.ahorrado, p.ahorro], [200, '2027-02', 300, 2300]);
+const finAntes = p.mes.fin;
+base.ahorros.push({ mes: '2027-02', importe: 200 });
+base.saldo.ahora -= 200;
+p = API.prevision(base, '2027-02-27', 0);
+a.deepEqual([p.mes.porAhorrar, p.mes.fin === finAntes, p.ahorrado, p.ahorro], [0, true, 500, 2300]);
 // los meses pasados ya no cuentan
 a.equal(API.prevision(base, '2027-04-02', 0).justo.m, 5);
 p = API.prevision(base, '2027-12-02', 0);
