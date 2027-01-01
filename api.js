@@ -1,7 +1,6 @@
 // Habla con Supabase y calcula lo que muestra la app.
 var API = (function () {
-  var ANIO = 2027,
-    CATS = ['Comida', 'Gasolina', 'Luz', 'Personal'],
+  var CATS = ['Comida', 'Gasolina', 'Luz', 'Personal'],
     ZONA = 'Atlantic/Canary',
     sb,
     C = window.CONFIG || {};
@@ -38,40 +37,66 @@ var API = (function () {
         throw x;
       });
   }
-  // Meses pasados con lo gastado de verdad; los que faltan, con el presupuesto.
-  function prevision(d, hoy) {
-    var real = {},
-      ahora = hoy.slice(0, 7),
-      aj = d.ajustes || {};
-    d.mensual.forEach(function (x) {
-      (real[x.mes] = real[x.mes] || {})[x.categoria] = Number(x.importe);
+  // Parte del saldo de hoy: le quita lo que falta por cobrar y por gastar este mes y sigue con los meses que quedan.
+  function prevision(d, hoy, porPagar) {
+    const aj = d.ajustes || {};
+    const esteMes = hoy.slice(0, 7);
+    const [anio, mesActual] = esteMes.split('-').map(Number);
+    const clave = (a, m) => a + '-' + String(m).padStart(2, '0');
+    const nominas = d.nominas || {};
+    const traspaso = (k) =>
+      nominas[k] ? Number(nominas[k].traspaso) : Number(d.traspasos[Number(k.slice(5))] || 0);
+    const limites = CATS.reduce((t, c) => t + Number(d.limites[c] || 0), 0);
+
+    const gastado = {};
+    d.mensual.forEach((x) => {
+      if (x.mes === esteMes) gastado[x.categoria] = Number(x.importe);
     });
-    var nom = aj['Saldo inicial cuenta nómina'] || 0,
-      aho = aj['Saldo inicial cuenta ahorro'] || 0,
-      bajo = null;
-    for (var m = 1; m <= 12; m++) {
-      var k = ANIO + '-' + ('0' + m).slice(-2),
-        g = real[k],
-        resta = 0;
-      CATS.forEach(function (c) {
-        var l = d.limites[c] || 0,
-          x = (g && g[c]) || 0;
-        resta += k < ahora && g ? x : Math.max(l, x);
-      });
-      var cob = d.cobros.filter(activo).reduce(function (t, c) {
-          return t + (c.mes == null || c.mes === m ? Number(c.importe) : 0);
-        }, 0),
-        t = Number(d.traspasos[m === 1 ? 12 : m - 1] || 0);
-      nom = r2(nom + (aj['Nómina neta'] || 0) - cob - resta - t);
-      aho = r2(aho + t);
-      if (!bajo || nom < bajo.n) bajo = { n: nom, m: m };
+    let porGastar = 0;
+    let demas = 0;
+    CATS.forEach((c) => {
+      const queda = Number(d.limites[c] || 0) - (gastado[c] || 0);
+      if (queda > 0) porGastar += queda;
+      else demas -= queda;
+    });
+    const ahora = d.saldo ? Number(d.saldo.ahora) : Number(aj['Saldo inicial cuenta nómina'] || 0);
+    const fin = r2(ahora - porPagar - porGastar);
+
+    // Lo más bajo de la cuenta es justo antes de cobrar. Si la nómina de este mes ya está dentro, se aparta.
+    const cobrada = nominas[esteMes];
+    const neto = (k) =>
+      (nominas[k] ? Number(nominas[k].importe) : Number(aj['Nómina neta'] || 0)) - traspaso(k);
+    let nom = cobrada ? fin - neto(esteMes) : fin;
+    let bajo = { n: nom, m: mesActual };
+    for (let m = mesActual + 1; m <= 12; m++) {
+      const cob = d.cobros
+        .filter(activo)
+        .reduce((t, c) => t + (c.mes == null || c.mes === m ? Number(c.importe) : 0), 0);
+      nom += neto(clave(anio, m - 1)) - cob - limites;
+      if (nom < bajo.n) bajo = { n: nom, m };
     }
+
+    // Ahorro: lo que había más cada traspaso, el apuntado de verdad o el previsto, hasta la nómina de noviembre.
+    let ahorro = Number(aj['Saldo inicial cuenta ahorro'] || 0);
+    let [a, m] = (d.ahorro_desde || '2026-12').split('-').map(Number);
+    for (; a < anio || (a === anio && m < 12); m === 12 ? (a++, (m = 1)) : m++)
+      ahorro += traspaso(clave(a, m));
+
     return {
-      anio: ANIO,
-      ahorro: aho,
-      bajo: bajo.n,
+      anio,
+      ahorro: r2(ahorro),
+      bajo: r2(bajo.n),
       mesBajo: bajo.m,
-      minimo: aj['Mínimo en cuenta nómina'] || 0,
+      minimo: Number(aj['Mínimo en cuenta nómina'] || 0),
+      mes: {
+        ahora: r2(ahora),
+        porPagar,
+        porGastar: r2(porGastar),
+        fin,
+        tope: r2(ahora - porPagar),
+        demas: r2(demas),
+        cobrada: !!cobrada,
+      },
     };
   }
   function monta(d, mes, hoy) {
@@ -85,6 +110,7 @@ var API = (function () {
     );
     var m = Number(mes.slice(5)),
       ga = {};
+    const faltaPagar = d.pagos ? r2(porPagar.reduce((t, c) => t + Number(c.importe), 0)) : 0;
     d.limites = d.limites || {};
     d.traspasos = d.traspasos || {};
     var l = d.gastos.map(function (g) {
@@ -110,7 +136,7 @@ var API = (function () {
       nominas: d.nominas || {},
       traspasos: d.traspasos,
       proximos: proximos(d.cobros, pagados, hoy),
-      porPagar: d.pagos ? r2(porPagar.reduce((t, c) => t + Number(c.importe), 0)) : 0,
+      porPagar: faltaPagar,
       sinMarcar: porPagar.filter((c) => !c.dia && !c.cuando).length,
       saldo: d.saldo ? { ahora: Number(d.saldo.ahora), desde: dia(new Date(d.saldo.desde)) } : null,
       ajustes: d.ajustes || {},
@@ -137,7 +163,7 @@ var API = (function () {
           };
         }),
       traspaso: Number(d.traspasos[m] || 0),
-      prev: prevision(d, hoy),
+      prev: prevision(d, hoy, faltaPagar),
     };
   }
   // Cobros fijos sin pagar que conviene tener presentes: los anuales con 45 días y los demás con 14.

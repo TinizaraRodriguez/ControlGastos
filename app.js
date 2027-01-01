@@ -232,6 +232,7 @@ function portada() {
 const ZONAS = {
   portada: [false, 'lo que puedo gastar'],
   banco: [true, 'el saldo del banco'],
+  finmes: [true, 'la previsión del mes'],
   proximos: [false, 'los próximos cobros'],
   tarjetas: [false, 'los presupuestos'],
   movimientos: [false, 'los movimientos'],
@@ -531,6 +532,57 @@ function banco() {
   );
   return e('div', 'banco', editar, ojo('banco'));
 }
+// Con cuánto se acaba el mes si se cobra todo lo fijo y se gasta todo el presupuesto.
+let finAbierto = false;
+function finDeMes() {
+  const P = D.prev.mes;
+  const tapado = oculta('finmes');
+  const corto = P.fin < D.prev.minimo && !tapado;
+  const ver = bot(
+    'editar',
+    () => {
+      finAbierto = !finAbierto;
+      pinta();
+      $('vi').querySelector('.fin .editar').focus({ preventScroll: true });
+    },
+    e(
+      'span',
+      'm',
+      e('b', '', 'A final de ' + nombreMes(D.mes)),
+      e('span', 's', tapado ? 'Previsión oculta' : 'Si gastas todo el presupuesto. Toca para ver la cuenta.'),
+    ),
+    e('b', 'n q', privado(P.fin, 'finmes')),
+  );
+  ver.setAttribute('aria-expanded', finAbierto && !tapado);
+  const caja = e('div', 'fin' + (corto ? ' x' : ''), e('div', 'banco', ver, ojo('finmes')));
+  if (!finAbierto || tapado) return caja;
+  const fila = (texto, n, signo) =>
+    e('div', 'row', e('span', '', texto), e('span', 'n', (signo && n ? '−' : '') + eu(n)));
+  const notas = [];
+  if (P.porGastar)
+    notas.push(
+      'Si no gastas nada más, acabarías con ' + eu(P.tope) + '. Lo que no gastes se queda en tu cuenta.',
+    );
+  if (P.demas) notas.push('Ya llevas ' + eu(P.demas) + ' por encima del presupuesto.');
+  if (corto) notas.push('Te quedarías por debajo de tu mínimo de ' + eu(D.prev.minimo) + '.');
+  if (P.cobrada) notas.push('Ya cuenta la nómina de este mes.');
+  else if (tocaCobrar() && mesNomina() < D.hoy.slice(0, 7))
+    notas.push(
+      'Falta por apuntar la nómina de ' + nombreMes(mesNomina()) + ', salvo que ya esté en tu saldo.',
+    );
+  caja.append(
+    e(
+      'div',
+      'cuenta',
+      e('div', 'row', e('span', '', 'En el banco ahora'), e('span', 'n', privado(P.ahora, 'banco'))),
+      fila('Cobros fijos que faltan', P.porPagar, true),
+      fila('Presupuesto por gastar', P.porGastar, true),
+      e('div', 'row total', e('b', '', 'A final de mes'), e('b', 'n', eu(P.fin))),
+      ...notas.map((t) => e('p', 's', t)),
+    ),
+  );
+  return caja;
+}
 function pinta() {
   if (!D) return;
   document.querySelector('nav').hidden = false;
@@ -540,7 +592,7 @@ function pinta() {
     const tapa = e('div', 'tapa', cabMes());
     v.append(tapa);
     tapa.append(portada());
-    if (D.saldo && D.hoy.slice(0, 7) === D.mes) v.append(banco());
+    if (D.saldo && D.hoy.slice(0, 7) === D.mes) v.append(banco(), finDeMes());
     const av = D.hoy.slice(0, 7) === D.mes && avisos();
     if (av) v.append(av);
     var r = e('div', 'rej');
@@ -622,7 +674,12 @@ function pinta() {
         e(
           'div',
           'mv',
-          e('span', 'm', e('b', '', 'Ahorro en diciembre'), e('span', 's', 'Si sigues el plan')),
+          e(
+            'span',
+            'm',
+            e('b', '', 'Ahorro en diciembre'),
+            e('span', 's', 'Lo traspasado y lo que queda por traspasar'),
+          ),
           e('b', 'n', privado(P.ahorro, 'anio')),
         ),
         e(
@@ -631,7 +688,7 @@ function pinta() {
           e(
             'span',
             'm',
-            e('b', '', 'Mes más justo: ' + bm),
+            e('b', '', 'Mes más justo de los que quedan: ' + bm),
             e(
               'span',
               'st',

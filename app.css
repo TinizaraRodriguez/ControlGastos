@@ -611,3 +611,29 @@ dialog form .dos {
 .hero .cab {
   margin: -12px -6px -8px 0;
 }
+
+.fin {
+  margin-bottom: 12px;
+  border-radius: 18px;
+  background: var(--s);
+}
+.fin .banco {
+  margin: 0;
+}
+.fin .editar > b {
+  letter-spacing: 0;
+}
+.cuenta {
+  display: grid;
+  gap: 8px;
+  padding: 4px 14px 14px;
+}
+.cuenta .row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.cuenta .total {
+  padding-top: 8px;
+  border-top: 1px solid var(--l);
+}
