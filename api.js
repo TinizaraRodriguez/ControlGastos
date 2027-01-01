@@ -62,31 +62,37 @@ var API = (function () {
     const ahora = d.saldo ? Number(d.saldo.ahora) : Number(aj['Saldo inicial cuenta nómina'] || 0);
     const fin = r2(ahora - porPagar - porGastar);
 
-    // Lo más bajo de la cuenta es justo antes de cobrar. Si la nómina de este mes ya está dentro, se aparta.
-    const cobrada = nominas[esteMes];
+    // Ahorro: lo que había más cada traspaso. Los de meses pasados cuentan como hechos; el de este, solo si se ha apuntado.
+    let ahorrado = Number(aj['Saldo inicial cuenta ahorro'] || 0);
+    let [a, n] = (d.ahorro_desde || '2026-12').split('-').map(Number);
+    for (; clave(a, n) < esteMes; n === 12 ? (a++, (n = 1)) : n++) ahorrado += traspaso(clave(a, n));
+    if (nominas[esteMes]) ahorrado += traspaso(esteMes);
+
+    // Meses que quedan. La cuenta se mira justo antes de cobrar; si la nómina de este mes ya está dentro, se aparta.
     const neto = (k) =>
       (nominas[k] ? Number(nominas[k].importe) : Number(aj['Nómina neta'] || 0)) - traspaso(k);
+    const cobrada = nominas[esteMes];
+    const meses = [];
     let nom = cobrada ? fin - neto(esteMes) : fin;
-    let bajo = { n: nom, m: mesActual };
+    let ahorro = ahorrado;
     for (let m = mesActual + 1; m <= 12; m++) {
-      const cob = d.cobros
-        .filter(activo)
-        .reduce((t, c) => t + (c.mes == null || c.mes === m ? Number(c.importe) : 0), 0);
-      nom += neto(clave(anio, m - 1)) - cob - limites;
-      if (nom < bajo.n) bajo = { n: nom, m };
+      const cobros = d.cobros.filter((c) => activo(c) && (c.mes == null || c.mes === m));
+      nom += neto(clave(anio, m - 1)) - cobros.reduce((t, c) => t + Number(c.importe), 0) - limites;
+      if (m > mesActual + 1 || !cobrada) ahorro += traspaso(clave(anio, m - 1));
+      meses.push({
+        m,
+        cuenta: r2(nom),
+        ahorro: r2(ahorro),
+        anuales: cobros.filter((c) => c.mes != null).map((c) => c.concepto),
+      });
     }
-
-    // Ahorro: lo que había más cada traspaso, el apuntado de verdad o el previsto, hasta la nómina de noviembre.
-    let ahorro = Number(aj['Saldo inicial cuenta ahorro'] || 0);
-    let [a, m] = (d.ahorro_desde || '2026-12').split('-').map(Number);
-    for (; a < anio || (a === anio && m < 12); m === 12 ? (a++, (m = 1)) : m++)
-      ahorro += traspaso(clave(a, m));
 
     return {
       anio,
+      ahorrado: r2(ahorrado),
       ahorro: r2(ahorro),
-      bajo: r2(bajo.n),
-      mesBajo: bajo.m,
+      meses,
+      justo: meses.reduce((x, y) => (!x || y.cuenta < x.cuenta ? y : x), null),
       minimo: Number(aj['Mínimo en cuenta nómina'] || 0),
       mes: {
         ahora: r2(ahora),

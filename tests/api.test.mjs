@@ -27,7 +27,10 @@ a.deepEqual(p.mes, {
   demas: 0,
   cobrada: false,
 });
-a.deepEqual([p.anio, p.ahorro, p.bajo, p.mesBajo], [2027, 2500, 1100, 1]);
+// 100 al empezar + 200 de diciembre; quedan 11 traspasos, de enero a noviembre
+a.deepEqual([p.anio, p.ahorrado, p.ahorro, p.meses.length], [2027, 300, 2500, 11]);
+a.deepEqual([p.meses[0].m, p.meses[0].cuenta, p.meses[0].ahorro], [2, 1500, 500]);
+a.deepEqual([p.justo.m, p.justo.cuenta], [3, 1300]);
 // gastar 40 dentro del presupuesto no cambia el final de mes; pasarse 30 en una categoría lo baja 30
 base.mensual = [{ mes: '2027-01', categoria: 'Comida', importe: 40 }];
 base.saldo.ahora = 1960;
@@ -42,15 +45,16 @@ base.saldo.ahora = 1360;
 base.cobros[1].importe = 1900;
 p = API.prevision(base, '2027-02-01', 0);
 a.equal(p.mes.fin, 960);
-a.deepEqual([p.bajo, p.mesBajo], [-540, 3]);
+a.deepEqual([p.justo.cuenta, p.justo.m], [-540, 3]);
 base.nominas = { '2027-02': { importe: 1600, traspaso: 150 } };
 base.saldo.ahora = 2810;
 p = API.prevision(base, '2027-02-27', 0);
 a.ok(p.mes.cobrada);
-a.deepEqual([p.bajo, p.mesBajo, p.ahorro], [-390, 3, 2450]);
+a.deepEqual([p.justo.cuenta, p.justo.m, p.ahorrado, p.ahorro], [-390, 3, 650, 2450]);
 // los meses pasados ya no cuentan
-a.equal(API.prevision(base, '2027-04-02', 0).mesBajo, 4);
-a.equal(API.prevision(base, '2027-12-02', 0).mesBajo, 12);
+a.equal(API.prevision(base, '2027-04-02', 0).justo.m, 5);
+p = API.prevision(base, '2027-12-02', 0);
+a.deepEqual([p.justo, p.meses.length, p.ahorrado === p.ahorro], [null, 0, true]);
 a.equal(API.prevision(base, '2028-01-02', 0).anio, 2028);
 const cs = [
   { id: 1, concepto: 'Google One', importe: 99, mes: 1, dia: 5 },

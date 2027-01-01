@@ -583,6 +583,98 @@ function finDeMes() {
   );
   return caja;
 }
+// Qué pasará en los meses que quedan si se ahorra y se gasta lo previsto. El mes en curso está en Inicio.
+let aniosAbierto = false;
+function previsionAnio() {
+  const P = D.prev;
+  const tapado = oculta('anio');
+  const ver = (n) => privado(n, 'anio');
+  const mes = (m) => nombreMes(P.anio + '-' + String(m).padStart(2, '0'));
+  const falta = Math.max(0, P.ahorro - P.ahorrado);
+  const bloque = [
+    seccion('Previsión de ' + P.anio, 'anio'),
+    e(
+      'div',
+      'big',
+      e('span', 's', 'Si cada mes ahorras lo previsto, en diciembre tendrás'),
+      e('span', 'q n', ver(P.ahorro)),
+      barra('ahorro', tapado || !(P.ahorro > 0) ? 0 : P.ahorrado / P.ahorro),
+      e('div', 'par s', e('span', '', 'Ya tienes ' + ver(P.ahorrado)), e('span', '', 'Faltan ' + ver(falta))),
+    ),
+  ];
+  const j = P.justo;
+  if (!j) return bloque;
+  const corto = j.cuenta < P.minimo && !tapado;
+  const motivo = j.anuales.length ? 'Ese mes pagas: ' + j.anuales.join(', ') + '. ' : '';
+  bloque.push(
+    e(
+      'div',
+      'li',
+      e(
+        'div',
+        'mv' + (corto ? ' x' : ''),
+        e(
+          'span',
+          'm',
+          e('b', 'suelto', 'Mes más apretado: ' + mes(j.m)),
+          e(
+            'span',
+            'st',
+            motivo +
+              (tapado
+                ? 'Lo que te quedaría en la cuenta antes de cobrar.'
+                : corto
+                  ? 'Te quedarías por debajo de tu mínimo de ' + eu(P.minimo) + '.'
+                  : 'Aun así, no bajas de tu mínimo de ' + eu(P.minimo) + '.'),
+          ),
+        ),
+        e('b', 'n', ver(j.cuenta)),
+      ),
+    ),
+  );
+  const b = bot(
+    'bt',
+    () => {
+      aniosAbierto = !aniosAbierto;
+      pinta();
+      $('vi').querySelector('.mesames').focus({ preventScroll: true });
+    },
+    aniosAbierto ? 'Cerrar mes a mes' : 'Ver mes a mes',
+  );
+  b.classList.add('mesames');
+  b.setAttribute('aria-expanded', aniosAbierto);
+  bloque.push(b);
+  if (aniosAbierto) {
+    const celda = (t, c, x) => e(t, c, x);
+    const tabla = e(
+      'table',
+      'tabla',
+      e(
+        'thead',
+        '',
+        e('tr', '', celda('th', '', 'Mes'), celda('th', 'n', 'Ahorrado'), celda('th', 'n', 'En la cuenta')),
+      ),
+      e(
+        'tbody',
+        '',
+        ...P.meses.map((x) =>
+          e(
+            'tr',
+            '',
+            celda('td', '', mes(x.m)),
+            celda('td', 'n', ver(x.ahorro)),
+            celda('td', 'n' + (x.cuenta < P.minimo && !tapado ? ' poco' : ''), ver(x.cuenta)),
+          ),
+        ),
+      ),
+    );
+    bloque.push(
+      tabla,
+      e('p', 's', '«En la cuenta» es lo que te quedaría en la de la nómina justo antes de cobrar.'),
+    );
+  }
+  return bloque;
+}
 function pinta() {
   if (!D) return;
   document.querySelector('nav').hidden = false;
@@ -664,42 +756,7 @@ function pinta() {
         ),
       ),
     );
-    var P = D.prev,
-      bm = new Date(2000, P.mesBajo - 1, 1).toLocaleDateString('es-ES', { month: 'long' });
-    v.append(
-      seccion('Cómo va el año ' + P.anio, 'anio'),
-      e(
-        'div',
-        'li',
-        e(
-          'div',
-          'mv',
-          e(
-            'span',
-            'm',
-            e('b', '', 'Ahorro en diciembre'),
-            e('span', 's', 'Lo traspasado y lo que queda por traspasar'),
-          ),
-          e('b', 'n', privado(P.ahorro, 'anio')),
-        ),
-        e(
-          'div',
-          'mv' + (P.bajo < P.minimo ? ' x' : ''),
-          e(
-            'span',
-            'm',
-            e('b', '', 'Mes más justo de los que quedan: ' + bm),
-            e(
-              'span',
-              'st',
-              (P.bajo < P.minimo ? 'Por debajo de tu mínimo de ' : 'Por encima de tu mínimo de ') +
-                privado(P.minimo, 'anio'),
-            ),
-          ),
-          e('b', 'n', privado(P.bajo, 'anio')),
-        ),
-      ),
-    );
+    v.append(...previsionAnio());
     var z = e('div', 'li');
     Object.keys(D.ajustes)
       .filter((k) => k !== 'Saldo en el banco')

@@ -637,3 +637,32 @@ dialog form .dos {
   padding-top: 8px;
   border-top: 1px solid var(--l);
 }
+
+.mv .m b.suelto {
+  white-space: normal;
+}
+.tabla {
+  width: 100%;
+  margin: 10px 0 8px;
+  border-collapse: collapse;
+}
+.tabla th {
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--g);
+  text-align: left;
+}
+.tabla th,
+.tabla td {
+  padding: 9px 2px;
+  border-bottom: 1px solid var(--l);
+}
+.tabla td:first-child::first-letter {
+  text-transform: uppercase;
+}
+.tabla .n {
+  text-align: right;
+}
+.tabla .poco {
+  color: var(--r);
+}
